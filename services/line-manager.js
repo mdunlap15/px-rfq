@@ -910,6 +910,43 @@ const TEAM_NAME_OVERRIDES = {
   'miami florida': 'Miami Hurricanes',
   'miami ohio': 'Miami (OH) RedHawks',
   'north carolina state': 'NC State Wolfpack',
+  // COLLEGE BASKETBALL (2026-11-21). PX's NCAAB names are ESPN's location names (73 of 76 on the
+  // 11/21 board); TOA's basketball names abbreviate. The "X State" -> "X St" half is handled by
+  // _collegeNorm; these are the schools with NO prefix relation after that, measured against TOA's
+  // full basketball_ncaab participant list (387) with ESPN's 365 D1 locations as the PX names. A target
+  // that is not on the board falls through to the normal matcher, so CFB (where TOA spells these
+  // out differently) is unaffected. Keys are normalizeTeamName() output ("&" -> "and", hyphens
+  // deleted) — pinned in test/ncaab-team-match.test.js so a mistyped key fails loudly.
+  'american university': 'American Eagles',
+  'boston university': 'Boston Univ. Terriers',
+  'app state': 'Appalachian St Mountaineers',
+  'cal state bakersfield': 'CSU Bakersfield Roadrunners',
+  'cal state fullerton': 'CSU Fullerton Titans',
+  'cal state northridge': 'CSU Northridge Matadors',
+  'california baptist': 'Cal Baptist Lancers',
+  'florida international': "Florida Int'l Golden Panthers",
+  'george washington': 'GW Revolutionaries',
+  'iu indianapolis': 'IUPUI Jaguars',
+  'kansas city': 'UMKC Kangaroos',
+  'lsu new orleans': 'New Orleans Privateers',
+  'little rock': 'Arkansas-Little Rock Trojans',
+  'long island university': 'LIU Sharks',
+  'loyola chicago': 'Loyola (Chi) Ramblers',
+  'loyola maryland': 'Loyola (MD) Greyhounds',
+  'maryland eastern shore': 'Maryland-Eastern Shore Hawks',
+  'mississippi valley state': 'Miss Valley St Delta Devils',
+  'mount st marys': "Mt. St. Mary's Mountaineers",
+  'northern colorado': 'N Colorado Bears',
+  'prairie view a and m': 'Prairie View Panthers',
+  'purdue fort wayne': 'Fort Wayne Mastodons',
+  'seattle u': 'Seattle Redhawks',
+  'siu edwardsville': 'SIU-Edwardsville Cougars',
+  'southeast missouri state': 'SE Missouri St Redhawks',
+  'southern mississippi': 'Southern Miss Golden Eagles',
+  'texas a and mcorpus christi': 'Texas A&M-CC Islanders',
+  'ualbany': 'Albany Great Danes',
+  'ut arlington': 'UT-Arlington Mavericks',
+  'ut martin': 'Tenn-Martin Skyhawks',
   // CFL: PX spells the club out, TOA abbreviates (verified 2026-07-24).
   'british columbia lions': 'BC Lions',
   // CFL SPREAD SELECTION CODES. PX types CFL spreads 'sup_moneyline' with the
@@ -1235,6 +1272,19 @@ function _collegeAnchoredMatch(norm, candidates, normalize) {
 // mascot. Anchored at a word boundary on the remainder only.
 const _COLLEGE_QUALIFIER_RE = /\b(?:state|st|tech|am|a and m|southern|northern|eastern|western|central|international|christian|city|college|university|oh|fl|pa|ny)\b/i;
 
+// College-only normaliser: normalizeTeamName + the word "state" -> "st". TOA's basketball board
+// abbreviates ("Washington St Cougars", "Oklahoma St Cowboys", "Youngstown St Penguins") while PX
+// writes "Washington State", so no prefix relation existed and every such event stayed dark — 46 of
+// ESPN's 365 D1 schools, $117–141K/day of network risk blocked by this alone (measured 2026-11-20).
+// Applied to BOTH sides, so TOA football's spelled-out "Ohio State Buckeyes" still matches. Same word
+// count either way and both forms are in _COLLEGE_QUALIFIER_RE, so a bare school ("Washington")
+// still beats "Washington St Cougars" on remainder length and the qualifier tie-break is unchanged.
+// "saint" is deliberately NOT contracted: PX and TOA already agree on Saint/St. per school, and
+// contracting would make "Saint Francis" anchor TOA's defunct "St. Francis BKN" ahead of "(PA)".
+function _collegeNorm(name) {
+  return normalizeTeamName(name).replace(/\bstate\b/g, 'st');
+}
+
 function matchTeamName(pxName, oddsApiNames, sportKey) {
   const norm = normalizeTeamName(pxName);
 
@@ -1272,7 +1322,14 @@ function matchTeamName(pxName, oddsApiNames, sportKey) {
   // _collegeAnchoredMatch. This branch both recovers ~24% of the CFB board and
   // closes the "Houston" -> "Sam Houston State" wrong-school hole.
   if (/ncaa/i.test(sportKey || '')) {
-    return _collegeAnchoredMatch(norm, subMatches, normalizeTeamName);
+    // Candidate filter and anchoring both on _collegeNorm ("state" -> "st"), deduped on that form.
+    const cNorm = _collegeNorm(pxName);
+    const cMatches = [];
+    for (const oaName of oddsApiNames) {
+      const o = _collegeNorm(oaName);
+      if ((cNorm.includes(o) || o.includes(cNorm)) && !cMatches.some(n => _collegeNorm(n) === o)) cMatches.push(oaName);
+    }
+    return _collegeAnchoredMatch(cNorm, cMatches, _collegeNorm);
   }
 
   if (subMatches.length === 1) return subMatches[0];
@@ -1337,6 +1394,14 @@ function resolveHomeAwaySide(pxTeamName, matchedHome, matchedAway) {
   if (!matched) {
     matched = _collegeAnchoredMatch(
       normalizeTeamName(pxTeamName), [matchedHome, matchedAway], normalizeTeamName);
+  }
+  // NCAAB "Washington State" vs TOA "Washington St Cougars": the event resolved through
+  // matchTeamName's college branch, but its selections ("Washington State", "Washington State +5.5")
+  // come through here with no sport key — without this every line on the event would stay
+  // unresolved. Fallback-only, two candidates, so nothing that resolves today changes.
+  if (!matched) {
+    matched = _collegeAnchoredMatch(
+      _collegeNorm(pxTeamName), [matchedHome, matchedAway], _collegeNorm);
   }
   if (!matched) return null;
   if (matched === matchedHome) return 'home';

@@ -415,6 +415,20 @@ shortest-remainder rule outside a tie is untouched. `test/college-team-match.tes
 ⚠ The event_match_gap on football was **$1.03M/wk** (9/3–9/9), almost all of it
 on 9/5–9/6 before the anchored matcher deployed; re-measure on Saturday 9/12.
 
+**College basketball (2026-11-21).** PX's NCAAB names are ESPN location names
+("Washington State", "UAlbany", "Seattle U" — 73 of 76 on the 11/21 board); TOA's
+basketball board abbreviates ("Washington St Cougars", "Albany Great Danes"). 75 of
+ESPN's 365 D1 schools could not match, so those events never registered
+($117–141K/day of network risk blocked by this alone, measured 11/20). Fix:
+`_collegeNorm` ("state" → "st", both sides, college branch only — TOA football's
+spelled-out "Ohio State Buckeyes" still matches) plus ~30 `TEAM_NAME_OVERRIDES` for
+schools with no prefix relation (CSU, GW, IUPUI, LIU, UMKC, Tenn-Martin, …), and the
+same normaliser as a last fallback in `resolveHomeAwaySide` (selections resolve with no
+sport key). 364 of 365 now match (Cincinnati ties TOA's "Cincinnati Clermont" on the full
+participant list only). Regression before commit: 0 previously-matching names changed in
+NCAAB, CFB, NBA, NFL, NHL, EPL or MMA. "saint" is NOT contracted (it would anchor TOA's
+defunct "St. Francis BKN"). `test/ncaab-team-match.test.js` (6 mutants killed).
+
 **MLB "Total Hits, Runs & RBIs"** (PX's live phrasing, comma + ampersand) was
 classified `hitter_other` and its player name came back mangled — **$224K/wk** of
 network fills declined as unknown legs although `baseball_mlb.hitter_hits_runs_rbis`
