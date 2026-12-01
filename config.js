@@ -1026,6 +1026,10 @@ const config = {
     calibFloorMult: (() => { const v = parseFloat(process.env.CALIB_FLOOR_MULT); return Number.isFinite(v) && v > 0 ? v : 1.10; })(),
     // Floor for player-prop segments (2026-11-17): props measured ~1.04x, games ~1.10x.
     calibFloorMultProp: (() => { const v = parseFloat(process.env.CALIB_FLOOR_MULT_PROP); return Number.isFinite(v) && v > 0 ? v : 1.04; })(),
+    // SAME-GAME CALIBRATION FLOOR A/B (2026-12-01): game-line SGPs measured 0.91x raw fair (120d, n 1,110),
+    // yet carried the book-wide 1.10 floor. Floor arm: calibFloorMultSgp instead, and no 2-leg factor.
+    calibFloorMultSgp: (() => { const v = parseFloat(process.env.CALIB_FLOOR_MULT_SGP); return Number.isFinite(v) && v > 0 ? v : 1.00; })(),
+    calibSgpFloorPercent: (() => { const v = parseFloat(process.env.CALIB_SGP_FLOOR_PERCENT); return Number.isFinite(v) && v >= 0 ? Math.min(100, v) : 50; })(),
     calibMinMult: (() => { const v = parseFloat(process.env.CALIB_MIN_MULT); return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.8; })(),
     calibMaxMult: (() => { const v = parseFloat(process.env.CALIB_MAX_MULT); return Number.isFinite(v) && v >= 1 ? v : 1.5; })(),
     creatorTierDays: (() => { const v = parseFloat(process.env.CREATOR_TIER_DAYS); return Number.isFinite(v) && v >= 7 ? v : 365; })(),

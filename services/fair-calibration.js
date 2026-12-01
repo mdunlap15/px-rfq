@@ -155,8 +155,15 @@ function _clamp(m, lo, hi) { return Math.min(hi, Math.max(lo, m)); }
  * (z 0.19; 1 SD of pure noise = $29.8K). Segments that graded in our favour did
  * not hold out of sample; the bias is book-wide selection.
  */
-function floorMult(path) {
+function floorMult(path, opts = {}) {
   const p = config.pricing || {};
+  // SAME-GAME FLOOR A/B (2026-12-01): only when the pricer puts this quote in the floor arm
+  // (opts.sgpFloor) — game-line SGPs measured 0.91x raw (game-sgp, 120d n 1,110; |2 0.955,
+  // |4+ 0.85). Quote-only: forEv never passes it, so EV stays on the book-wide floor.
+  if (opts.sgpFloor && path && path[1] === 'game-sgp') {
+    const vs = Number(p.calibFloorMultSgp);
+    return Number.isFinite(vs) && vs > 0 ? vs : 1.00;
+  }
   // PROP FLOOR (2026-11-17, operator "do 2 and 3"): player-prop parlays measured 1.04x
   // (prop-xg z 0.87) vs game cross-game 1.10x (z 3.25), but the book-wide 1.10 floor priced
   // every prop parlay as if it were a game-line parlay. A prop segment now floors at
@@ -175,12 +182,14 @@ function floorMult(path) {
  * Quote-time calibration. Returns null when disabled. raw = pre-factor joint fair.
  * { mult (>= 1), key, rawFair, calFair, floorProb }
  */
-function forQuote(legs, rawFair) {
+function forQuote(legs, rawFair, opts = {}) {
   const p = config.pricing || {};
   if (p.calibEnabled === false || !(rawFair > 0 && rawFair < 1)) return null;
   const path = segmentPath(legs);
   const { mult, key } = multiplierFor(path);
-  const m = _clamp(Math.max(mult, floorMult(path)), 1, Number(p.calibMaxMult) || 1.5);
+  // Lower clamp 1 normally; in the SGP floor arm the floor itself may sit below 1.
+  const lo = opts.sgpFloor && path[1] === 'game-sgp' ? Math.min(1, floorMult(path, opts)) : 1;
+  const m = _clamp(Math.max(mult, floorMult(path, opts)), lo, Number(p.calibMaxMult) || 1.5);
   const calFair = Math.min(0.99, rawFair * m);
   const margin = Number.isFinite(Number(p.calibMinMarginPct)) ? Number(p.calibMinMarginPct) : 8;
   return { mult: m, rawMult: mult, key, rawFair, calFair, floorProb: Math.min(0.99, calFair * (1 + margin / 100)), minMarginPct: margin };

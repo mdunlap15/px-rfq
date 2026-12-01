@@ -4037,11 +4037,49 @@ function priceParlay(legs, opts = {}) {
   // drift check compares like with like. meta.twoLegFactorPreFair keeps the raw
   // product for calibration.
   // -------------------------------------------------------------------
-  const _2lf = { arm: null, applied: false, mult: null, preFair: null, preProb: null };
+  // -------------------------------------------------------------------
+  // SAME-GAME CALIBRATION FLOOR A/B (2026-12-01) — config.pricing.calibSgpFloorPercent.
+  // Operator: increase win rates "at margins where we can still be profitable".
+  // Game-line same-game parlays measured 0.91x our raw fair (120d, n 1,110; 2-leg
+  // 0.955, 4+ 0.85; recent fills 0.88), yet every one carried the book-wide 1.10
+  // calibration floor: on 2-leg SGPs our stack priced ~raw +4% and the floor reset
+  // 68-74% of quotes to +13% while winners sat at raw -3..+1%. Floor arm: the
+  // calibration floor for the quote is calibFloorMultSgp (1.00; the segment's own
+  // multiplier still wins when higher) and the 2-leg selection factor does not apply
+  // (it marked 36% of 2-leg SGP quotes up 10% before the floor). Scope: 'game-sgp'
+  // per fair-calibration.segmentPath (no player-prop leg, 2+ legs on one event),
+  // EXCEPT 3+ leg parlays with an NFL leg (graded network replay ran against us
+  // there). Fair and EV untouched (EV keeps the 1.10 floor, so EV fill reads low on
+  // floor-arm fills by construction — judge on fills, hits / raw fair and P&L:
+  // /ab-arm-metrics?arm=sgpFloorArm). No parlayId (confirm reprice) / fairOnly -> no arm.
+  // -------------------------------------------------------------------
+  const _sgpFloor = { arm: null, applied: false, preProb: null, mult: null };
+  {
+    const _pct = config.pricing.calibSgpFloorPercent || 0;
+    if (_pct > 0 && opts.parlayId && !opts.fairOnly && isSGPParlay && pricedLegs.length >= 2
+        && pricedLegs.length === legs.length && config.pricing.calibEnabled !== false) {
+      let inScope = false;
+      try { inScope = require('./fair-calibration').segmentPath(pricedLegs)[1] === 'game-sgp'; } catch (_) { inScope = false; }
+      if (inScope && pricedLegs.length >= 3
+          && pricedLegs.some(l => String((l.lineInfo && l.lineInfo.sport) || '').startsWith('americanfootball_nfl'))) inScope = false;
+      if (inScope) {
+        let inArm = _pct >= 100;
+        if (!inArm) {
+          const h = crypto.createHash('md5').update('sgf:' + String(opts.parlayId)).digest();
+          inArm = (h.readUInt32BE(0) % 100) < _pct;
+        }
+        _sgpFloor.arm = inArm ? 'floor' : 'control';
+      }
+    }
+  }
+
+  const _2lf = { arm: null, applied: false, mult: null, preFair: null, preProb: null, skip: null };
   {
     const _pct = config.pricing.twoLegFactorPercent || 0;
     const lo = config.pricing.twoLegFactorMinFair ?? 0.30, hi = config.pricing.twoLegFactorMaxFair ?? 0.50;
-    if (_pct > 0 && opts.parlayId && !opts.fairOnly && pricedLegs.length === 2
+    if (_sgpFloor.arm === 'floor' && _pct > 0 && pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi) {
+      _2lf.skip = 'sgp_floor';
+    } else if (_pct > 0 && opts.parlayId && !opts.fairOnly && pricedLegs.length === 2
         && fairParlayProb >= lo && fairParlayProb < hi) {
       let inArm = _pct >= 100;
       if (!inArm) {
@@ -4367,7 +4405,19 @@ function priceParlay(legs, opts = {}) {
   if (!opts.fairOnly && fairParlayProb > 0) {
     try {
       const raw = _xgf.applied && _xgf.preFair > 0 ? _xgf.preFair : _2lf.applied && _2lf.preFair > 0 ? _2lf.preFair : fairParlayProb;
-      const c = require('./fair-calibration').forQuote(pricedLegs, raw);
+      const _fc = require('./fair-calibration');
+      const cCtl = _fc.forQuote(pricedLegs, raw);
+      const c = _sgpFloor.arm === 'floor' ? (_fc.forQuote(pricedLegs, raw, { sgpFloor: true }) || cCtl) : cCtl;
+      if (_sgpFloor.arm && cCtl) {
+        // Control price at this step: the 2-leg factor the arm skipped, then the
+        // book-wide floor. applied = the arm quoted below it.
+        const m2 = _2lf.skip === 'sgp_floor' ? Math.min(1.5, Math.max(1, config.pricing.twoLegFactorMult ?? 1.10)) : 1;
+        const ctl = Math.max(Math.min(0.99, offeredImpliedProb * m2), cCtl.floorProb);
+        const arm = Math.max(offeredImpliedProb, c.floorProb);
+        _sgpFloor.preProb = Math.round(ctl * 1e5) / 1e5;
+        _sgpFloor.mult = Math.round(c.mult * 10000) / 10000;
+        _sgpFloor.applied = _sgpFloor.arm === 'floor' && arm < ctl - 1e-9;
+      }
       if (c) {
         _calib = { key: c.key, mult: Math.round(c.mult * 10000) / 10000, rawMult: Math.round(c.rawMult * 10000) / 10000,
           rawFair: Math.round(raw * 1e6) / 1e6, calFair: Math.round(c.calFair * 1e6) / 1e6, minMarginPct: c.minMarginPct,
@@ -5250,6 +5300,11 @@ function priceParlay(legs, opts = {}) {
       segNarrowRelPct: _segNarrow.relPct,
       segNarrowSkip: _segNarrow.skip,
       segNarrowObFloorBound: _segNarrow.obFloorBound,
+      sgpFloorArm: _sgpFloor.arm,
+      sgpFloorApplied: _sgpFloor.applied,
+      sgpFloorPreProb: _sgpFloor.preProb,
+      sgpFloorMult: _sgpFloor.mult,
+      twoLegFactorSkip: _2lf.skip,
       decimalOdds: Math.round(decimalOdds * 100) / 100,
       americanOdds,
       // Compute competitor book parlay odds from per-leg book implied probs.

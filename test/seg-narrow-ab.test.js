@@ -61,6 +61,7 @@ function stub(extra = {}) {
     // price this test narrows, exactly as in production since 11/17.
     calibEnabled: true, calibFloorMult: 1.10, calibFloorMultProp: 1.04, calibMinMarginPct: 3,
     sgpAllowedCombos: ['ml_total', 'spread_total'], sgpBlockedSports: [],
+    calibSgpFloorPercent: 0,   // the SGP-floor A/B has its own tests (test/sgp-calib-floor-ab.test.js)
     segNarrowPercent: 0, segNarrowRelPct: 8, segNarrowScopes: ['cfb_xg', 'sgp3', 'bball_xg'], segNarrowMaxLegGapPp: 4 }, extra);
 }
 function restore() {
