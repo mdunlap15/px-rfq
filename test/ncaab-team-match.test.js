@@ -44,7 +44,7 @@ const BOARD = [
   'Prairie View Panthers', 'Fort Wayne Mastodons', 'Seattle Redhawks', 'SIU-Edwardsville Cougars',
   'SE Missouri St Redhawks', 'Missouri Tigers', 'Southern Miss Golden Eagles',
   'Albany Great Danes', 'UT-Arlington Mavericks', 'Tenn-Martin Skyhawks',
-  'St. Francis (PA) Red Flash', 'St. Francis BKN Terriers',
+  'St. Francis (PA) Red Flash', 'St. Francis BKN Terriers', 'St. Thomas (MN) Tommies',
 ];
 
 test('"X State" resolves to TOA basketball "X St <mascot>"', () => {
@@ -126,6 +126,8 @@ const OVERRIDES = [
   ['UAlbany', 'Albany Great Danes'],
   ['UT Arlington', 'UT-Arlington Mavericks'],
   ['UT Martin', 'Tenn-Martin Skyhawks'],
+  ['St. Thomas-Minnesota', 'St. Thomas (MN) Tommies'],
+  ['St. Thomas', 'St. Thomas (MN) Tommies'],
 ];
 
 test('every NCAAB override resolves from the name PX writes', () => {

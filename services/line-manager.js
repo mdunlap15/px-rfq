@@ -943,6 +943,8 @@ const TEAM_NAME_OVERRIDES = {
   'siu edwardsville': 'SIU-Edwardsville Cougars',
   'southeast missouri state': 'SE Missouri St Redhawks',
   'southern mississippi': 'Southern Miss Golden Eagles',
+  // PX writes "St. Thomas-Minnesota" (11/25 board); the hyphen deletes to one word.
+  'st thomasminnesota': 'St. Thomas (MN) Tommies',
   'texas a and mcorpus christi': 'Texas A&M-CC Islanders',
   'ualbany': 'Albany Great Danes',
   'ut arlington': 'UT-Arlington Mavericks',
