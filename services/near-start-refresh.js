@@ -140,6 +140,65 @@ function plan(index, deps, nowMs = Date.now()) {
 }
 
 let _inFlight = false;
+
+// Sports whose bulk main-line fetch is in progress (shared by runOnce and
+// runMainOnce, so the two never fetch the same sport at once).
+const _mainFetching = new Set();
+async function _refreshMain(sports, s, oddsFeed, out, mainDone, budgetLeft, coolingDown) {
+  for (const sport of sports) {
+    if (budgetLeft() <= 0) { out.budgetHit = true; break; }
+    if (coolingDown()) break;
+    if (_mainFetching.has(sport)) continue;
+    const ageMin = oddsFeed.getCacheAge(sport);
+    if (Number.isFinite(ageMin) && ageMin * 60 <= s.targetAgeSec) continue;
+    _mainFetching.add(sport);
+    try { await oddsFeed.fetchOddsForSport(sport); } catch (err) { log.debug('NearStart', `main ${sport}: ${err.message}`); }
+    finally { _mainFetching.delete(sport); }
+    out.requests++; mainDone.add(sport); out.mainSports.push(sport);
+    stats.totals.mainFetches++;
+  }
+}
+
+// MAIN-ONLY PASS (2026-12-01). The full pass is single-flight, and at peak its
+// prop / alt-line work runs past the 45 s tick (skippedBusy ~15% of ticks), so
+// the main-line refresh queued behind it: 148 sampled stale_near_start declines
+// 11/21-12/1 were 86% game lines (ML / spread / total) on odds 2-5 min old,
+// clustered in the hours before the NFL / CFB windows. While the full pass is
+// busy, each tick now runs step 1 alone (one bulk request per sport whose main
+// cache is older than targetAgeSec, a sport already being fetched skipped),
+// under its own single-flight flag and the same TOA cooldown check. Props,
+// supplements and alt lines keep the per-pass budget.
+let _mainInFlight = false;
+async function runMainOnce(deps = {}) {
+  const s = deps.settings || settings();
+  if (!s.enabled) return { skipped: 'disabled' };
+  if (_mainInFlight) return { skipped: 'busy' };
+  _mainInFlight = true;
+  const oddsFeed = deps.oddsFeed || require('./odds-feed');
+  const lineManager = deps.lineManager || require('./line-manager');
+  const out = { mainSports: [], requests: 0, budgetHit: false, cooldown: false };
+  try {
+    const p = plan(lineManager.__debugGetLineIndex(), { settings: s, activeEvents: deps.activeEvents || new Map() });
+    const coolingDown = () => {
+      const c = typeof oddsFeed._toaCooldownRemainingMs === 'function' ? oddsFeed._toaCooldownRemainingMs() : 0;
+      if (c > 0) out.cooldown = true;
+      return c > 0;
+    };
+    await _refreshMain(p.sports, s, oddsFeed, out, new Set(), () => s.maxRequests - out.requests, coolingDown);
+  } catch (err) {
+    log.warn('NearStart', `main-only pass failed: ${err.message}`);
+  } finally {
+    _mainInFlight = false;
+    stats.mainOnlyPasses = (stats.mainOnlyPasses || 0) + 1;
+    stats.totals.requests += out.requests;
+    if (out.requests > 0) {
+      stats.mainOnlyFetches = (stats.mainOnlyFetches || 0) + out.requests;
+      log.info('NearStart', `main-only pass (full pass busy): ${out.requests} TOA req — [${out.mainSports.join(',')}]`);
+    }
+  }
+  return out;
+}
+
 async function runOnce(deps = {}) {
   const s = deps.settings || settings();
   if (!s.enabled) return { skipped: 'disabled' };
@@ -164,15 +223,7 @@ async function runOnce(deps = {}) {
     //    the F5 supplement for every game, so F5 is skipped below for a sport
     //    refreshed here.
     const mainDone = new Set();
-    for (const sport of p.sports) {
-      if (budgetLeft() <= 0) { out.budgetHit = true; break; }
-      if (coolingDown()) break;
-      const ageMin = oddsFeed.getCacheAge(sport);
-      if (Number.isFinite(ageMin) && ageMin * 60 <= s.targetAgeSec) continue;
-      try { await oddsFeed.fetchOddsForSport(sport); } catch (err) { log.debug('NearStart', `main ${sport}: ${err.message}`); }
-      out.requests++; mainDone.add(sport); out.mainSports.push(sport);
-      stats.totals.mainFetches++;
-    }
+    await _refreshMain(p.sports, s, oddsFeed, out, mainDone, budgetLeft, coolingDown);
 
     // 2. PROPS — one batched request per event, then re-price in place.
     for (const g of p.props) {
@@ -256,7 +307,10 @@ let _timer = null;
 function start() {
   const s = settings();
   if (!s.enabled || _timer) return;
-  _timer = setInterval(() => { runOnce().catch(() => {}); }, s.tickSec * 1000);
+  _timer = setInterval(() => {
+    if (_inFlight) { stats.skippedBusy++; runMainOnce().catch(() => {}); return; }
+    runOnce().catch(() => {});
+  }, s.tickSec * 1000);
   if (_timer.unref) _timer.unref();
   log.info('NearStart', `near-start refresh every ${s.tickSec}s: inputs older than ${s.targetAgeSec}s, ${s.windowMin} min window, <= ${s.maxRequests} TOA requests/pass`);
 }
@@ -265,4 +319,5 @@ function getStatus() {
   return Object.assign({ settings: settings(), inFlight: _inFlight }, stats);
 }
 
-module.exports = { start, runOnce, plan, getStatus, settings, __resetForTest: () => { _inFlight = false; } };
+module.exports = { start, runOnce, runMainOnce, plan, getStatus, settings,
+  __resetForTest: () => { _inFlight = false; _mainInFlight = false; _mainFetching.clear(); } };

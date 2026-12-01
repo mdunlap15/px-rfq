@@ -350,3 +350,45 @@ test('runOnce: far props run LAST, capped, and never starve near-start supplemen
     assert.equal(out.requests, 11, '1 main + 1 supplement + 1 alt + 8 far');
   } finally { Date.now = realNow; }
 });
+
+// 2026-12-01: 148 sampled stale_near_start declines (11/21-12/1) were 86% game
+// lines on main odds 2-5 min old — the main-line step queued behind a full pass
+// whose prop / alt work ran past the tick (skippedBusy ~15% of ticks).
+test('main-only pass: runs while the full pass is busy, refreshes stale main sports, skips fresh ones and a sport already being fetched', async () => {
+  nsr.__resetForTest();
+  const fetched = [];
+  let releaseProp, releaseMlb;
+  let mlbHeld = true;
+  const fakeOdds = {
+    _toaCooldownRemainingMs: () => 0,
+    getCacheAge: (sp) => (sp === 'icehockey_nhl' ? 3 : 3),        // both stale
+    fetchOddsForSport: (sp) => { fetched.push(sp); return sp === 'baseball_mlb' && mlbHeld ? new Promise(r => { releaseMlb = r; }) : Promise.resolve(); },
+    // The full pass parks on its first prop request (the long peak-hour pass).
+    refreshPropOddsForEvent: () => (releaseProp ? Promise.resolve({ ok: false, requests: 1, reason: 'test' })
+      : new Promise(r => { releaseProp = () => r({ ok: false, requests: 1, reason: 'test' }); })),
+    refreshNearStartSupplements: async () => ({ ok: true, requests: 0 }),
+  };
+  const fakeLm = { __debugGetLineIndex: () => idx(), refreshPropsForEvent: async () => ({ updated: 0 }) };
+  const realNow = Date.now; Date.now = () => NOW;
+  try {
+    const full = nsr.runOnce({ settings: S, oddsFeed: fakeOdds, lineManager: fakeLm, activeEvents: new Map() });
+    // full pass is now mid-fetch of baseball_mlb (held)
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(fetched, ['baseball_mlb']);
+    const busy = await nsr.runOnce({ settings: S, oddsFeed: fakeOdds, lineManager: fakeLm, activeEvents: new Map() });
+    assert.equal(busy.skipped, 'busy', 'the full pass stays single-flight');
+    const m = await nsr.runMainOnce({ settings: S, oddsFeed: fakeOdds, lineManager: fakeLm });
+    assert.deepEqual(m.mainSports, ['icehockey_nhl'], 'refreshes the stale NHL main cache, skips MLB (being fetched by the full pass)');
+    assert.deepEqual(fetched, ['baseball_mlb', 'icehockey_nhl'], 'no duplicate MLB fetch');
+    mlbHeld = false; releaseMlb();
+    await new Promise(r => setImmediate(r));
+    // A fresh cache is skipped by the main-only pass.
+    const fresh = await nsr.runMainOnce({ settings: S, oddsFeed: { ...fakeOdds, getCacheAge: () => 0.5 }, lineManager: fakeLm });
+    assert.deepEqual(fresh.mainSports, [], 'main caches 30 s old: no request');
+    // TOA cooldown stops it.
+    const cool = await nsr.runMainOnce({ settings: S, oddsFeed: { ...fakeOdds, _toaCooldownRemainingMs: () => 3000 }, lineManager: fakeLm });
+    assert.equal(cool.cooldown, true); assert.equal(cool.requests, 0);
+    if (releaseProp) releaseProp();
+    await full;
+  } finally { Date.now = realNow; nsr.__resetForTest(); }
+});
