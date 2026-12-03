@@ -77,12 +77,12 @@ test('an unparseable quotedAt is kept (never evict on a guess)', () => {
 });
 
 test('QUOTE_MEMORY_MAX_AGE_MIN sets the window; 0 keeps everything', () => {
-  process.env.QUOTE_MEMORY_MAX_AGE_MIN = '10';
-  quote('ev-w11', 11);
-  quote('ev-w9', 9);
+  process.env.QUOTE_MEMORY_MAX_AGE_MIN = '45';
+  quote('ev-w46', 46);
+  quote('ev-w44', 44);
   ot.evictStaleQuotes(NOW);
-  assert.strictEqual(ot.findByParlayId('ev-w11'), null);
-  assert.ok(ot.findByParlayId('ev-w9'));
+  assert.strictEqual(ot.findByParlayId('ev-w46'), null);
+  assert.ok(ot.findByParlayId('ev-w44'));
 
   process.env.QUOTE_MEMORY_MAX_AGE_MIN = '0';
   quote('ev-keep', 100000);
@@ -106,4 +106,13 @@ test('getOrderCount matches the map size and falls after eviction', () => {
   ot.evictStaleQuotes(NOW);
   assert.ok(ot.getOrderCount() < before);
   assert.strictEqual(ot.getOrderCount(), ot.getStats().totalOrders);
+});
+
+test('a window below 30 min is floored at 30 (a mis-set env cannot drop live quotes)', () => {
+  process.env.QUOTE_MEMORY_MAX_AGE_MIN = '1';
+  quote('ev-f20', 20);
+  quote('ev-f31', 31);
+  ot.evictStaleQuotes(NOW);
+  assert.ok(ot.findByParlayId('ev-f20'));
+  assert.strictEqual(ot.findByParlayId('ev-f31'), null);
 });

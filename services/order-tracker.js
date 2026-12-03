@@ -3404,11 +3404,16 @@ function americanToProb(odds) {
 // Never evicted: anything not 'quoted', anything with an orderUuid or
 // confirmedAt, and meta.hydratedQuote rows (the bounded display history loaded
 // at boot for the All Quotes table, QUOTE_HISTORY_CAP).
+// Floor: whatever the env says, a quote younger than QUOTE_MEMORY_MIN_AGE_MIN
+// (30) is never dropped — 15x the longest quote->network-fill delay measured,
+// so a mis-set env cannot cost the we_quoted link or an in-flight confirm.
+const QUOTE_MEMORY_MIN_AGE_MIN = 30;
 function _quoteMemoryMaxAgeMs() {
   const raw = process.env.QUOTE_MEMORY_MAX_AGE_MIN;
-  const v = (raw != null && raw !== '') ? Number(raw) : 60;
-  if (!Number.isFinite(v) || v < 0) return 60 * 60 * 1000;
-  return v * 60 * 1000;
+  let v = (raw != null && raw !== '') ? Number(raw) : 60;
+  if (!Number.isFinite(v) || v < 0) v = 60;
+  if (v === 0) return 0; // keep forever
+  return Math.max(v, QUOTE_MEMORY_MIN_AGE_MIN) * 60 * 1000;
 }
 
 function evictStaleQuotes(nowMs = Date.now()) {
