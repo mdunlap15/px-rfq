@@ -4504,6 +4504,8 @@ async function lookupLineAsync(lineId) {
     if (_footballMainRefusal(cached)) return null;
     // UFC MoV one-sided + order-book eligibility (see _movRefusal).
     if (_movRefusal(cached)) return null;
+    // Order-book listing rules, as the seed (12/3: RFQs re-registered paused NBA lines).
+    if (require('./ob-parity').registrationRefusal(cached)) return null;
     // Football 48h near-window — the THIRD index entry point (2026-09-22). The
     // seed filter and on-demand resolve both gate this, but the Supabase
     // cache-restore did not, so between seeds the RFQ path re-registered every
@@ -5845,6 +5847,14 @@ async function resolveUnknownLine(rfqLeg) {
         const _movR = _movRefusal(foundInfo);
         if (_movR) {
           _recordResolveFailure(lineId, { lineId, reason: _movR, eventName: event.name, sport: sportKey, marketType: foundInfo.marketType, selection: foundInfo.selection });
+          return null;
+        }
+      }
+      // Order-book parity listing rules — same gate as the seed (_setSeedLine).
+      {
+        const _obR = require('./ob-parity').registrationRefusal(foundInfo);
+        if (_obR) {
+          _recordResolveFailure(lineId, { lineId, reason: _obR, eventName: event.name, sport: sportKey, marketType: foundInfo.marketType, selection: foundInfo.selection });
           return null;
         }
       }

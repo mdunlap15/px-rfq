@@ -435,6 +435,17 @@ test('registration: the seed insert refuses a line the order book does not list,
   assert.strictEqual(tg._marketDenied, true, 'tennis total games off');
 });
 
+test('registration: cache restore and on-demand resolve apply the same order-book refusal before inserting', () => {
+  const SRC = require('fs').readFileSync(require('path').join(__dirname, '..', 'services', 'line-manager.js'), 'utf8');
+  const restore = SRC.indexOf('lineIndex[lineId] = cached;');
+  const rGate = SRC.lastIndexOf("require('./ob-parity').registrationRefusal(cached)", restore);
+  assert.ok(rGate > -1 && restore - rGate < 2000, 'cache restore gates before inserting');
+  const od = SRC.indexOf('lineIndex[lineId] = foundInfo;');
+  const oGate = SRC.lastIndexOf("require('./ob-parity').registrationRefusal(foundInfo)", od);
+  assert.ok(oGate > -1 && od - oGate < 2000, 'on-demand gates before inserting');
+  assert.ok(SRC.lastIndexOf('reason: _obR', od) > oGate, 'refusal recorded as a resolve failure');
+});
+
 test('order-book-priced parlay: product of the order-book leg prices, floored only at calibrated break-even + obCalibMarginPct', async () => {
   setup({ calibEnabled: true });
   const fm = config.pricing.calibFloorMult, mm = config.pricing.calibMinMarginPct, om = config.pricing.obCalibMarginPct;
