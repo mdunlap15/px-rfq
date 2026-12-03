@@ -4269,7 +4269,7 @@ const _OB_CFB_SHARP = new Set(['pinnacle', 'betonlineag', 'lowvig', 'draftkings'
 function _obFairPair(pairs, getA, getB, sport) {
   if (!sport || !config.pricing || config.pricing.obFairMethod === false || config.pricing.obParityEnabled === false) return null;
   let fam = null;
-  try { fam = require('./ob-parity').family({ sport }); } catch (_) { fam = null; }
+  try { fam = require('./ob-parity').fairFamily({ sport }); } catch (_) { fam = null; }
   if (!fam || !Array.isArray(pairs)) return null;
   const seen = new Set();
   const votes = [];
@@ -11765,6 +11765,15 @@ async function lookupTheOddsApiPlayerProp(sport, marketKey, pxEventInfo, playerN
     const ps = Object.values(byBook).map(m => americanToImpliedProb(m.price)).filter(p => p > 0 && p < 1);
     return ps.length ? Math.min(...ps) : null;
   };
+  // ORDER-BOOK PARITY (2026-12-03): the books' MEDIAN raw implied on each side
+  // at this line — the order book prices football props off it (median raw of
+  // the bettor's side, one rung more generous).
+  const _medSide = (byBook) => {
+    const ps = Object.values(byBook).map(m => americanToImpliedProb(m.price)).filter(p => p > 0 && p < 1).sort((a, b) => a - b);
+    if (!ps.length) return null;
+    const k = ps.length >> 1;
+    return ps.length % 2 ? ps[k] : (ps[k - 1] + ps[k]) / 2;
+  };
   return {
     matchedRows: matched,
     fieldYesByBook,
@@ -11773,6 +11782,8 @@ async function lookupTheOddsApiPlayerProp(sport, marketKey, pxEventInfo, playerN
     fairProbUnder,
     bestRawOver: _rawSide(overByBook),
     bestRawUnder: _rawSide(underByBook),
+    medianRawOver: _medSide(overByBook),
+    medianRawUnder: _medSide(underByBook),
     booksWithBothSides: method === 'count_dist' ? distBooks : fairProbsOver.length,
     method,
     impliedMean,

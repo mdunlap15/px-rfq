@@ -181,7 +181,7 @@ test('kill-switch is a runtime-config bool key wired to FOOTBALL_GAME_MAIN_ONLY'
 test('non-football sports and CFL are unchanged (alts still register)', () => {
   oddsFeed.getEventMarkets = () => ({ markets: { spreads: { line: -1.5 }, totals: { line: 8.5 } } });
   assert.ok(seed(info('baseball_mlb', 'spreads', 'spread', 'home', 1.5)));
-  assert.ok(seed(info('basketball_nba', 'totals', 'total', 'over', 230.5)));
+  assert.ok(seed(info('basketball_ncaab', 'totals', 'total', 'over', 150.5)));  // NBA game lines are paused on the order book (12/3)
   assert.ok(seed(info('americanfootball_cfl', 'spreads', 'spread', 'home', -9.5)));
 });
 

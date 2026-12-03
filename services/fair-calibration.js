@@ -191,7 +191,10 @@ function forQuote(legs, rawFair, opts = {}) {
   const lo = opts.sgpFloor && path[1] === 'game-sgp' ? Math.min(1, floorMult(path, opts)) : 1;
   const m = _clamp(Math.max(mult, floorMult(path, opts)), lo, Number(p.calibMaxMult) || 1.5);
   const calFair = Math.min(0.99, rawFair * m);
-  const margin = Number.isFinite(Number(p.calibMinMarginPct)) ? Number(p.calibMinMarginPct) : 8;
+  // opts.marginPct: a caller-chosen margin (the order-book-priced parlay's
+  // obCalibMarginPct) in place of calibMinMarginPct.
+  const margin = Number.isFinite(Number(opts.marginPct)) && Number(opts.marginPct) >= 0 ? Number(opts.marginPct)
+    : Number.isFinite(Number(p.calibMinMarginPct)) ? Number(p.calibMinMarginPct) : 8;
   return { mult: m, rawMult: mult, key, rawFair, calFair, floorProb: Math.min(0.99, calFair * (1 + margin / 100)), minMarginPct: margin };
 }
 

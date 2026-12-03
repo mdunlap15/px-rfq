@@ -113,6 +113,9 @@ test('cross-tournament golf parlay: factor 1, telemetry 1', async () => {
 // --- 2. MMA additive favorite markup ----------------------------------------
 
 test('MMA ML favorite leg gets offered >= fair + addPp (per-leg meta mirrors it)', async () => {
+  // MMA moneylines take the order book's ask since 2026-12-03; this pins RFQ's own markup.
+  const _obp = config.pricing.obParityEnabled; config.pricing.obParityEnabled = false;
+  try {
   const add = config.pricing.vigMmaFavAddPp;
   assert.ok(add >= 0.03 - 1e-9, 'default must be 0.03, got ' + add);
   const r = await pricer.priceParlay(['mma-fav', 'mlb-dog']);
@@ -124,6 +127,7 @@ test('MMA ML favorite leg gets offered >= fair + addPp (per-leg meta mirrors it)
   const offeredImplied = A2P(r.offer.odds);
   assert.ok(offeredImplied >= (0.70 + add) * 0.50 - 1e-6,
     `parlay offered ${offeredImplied.toFixed(4)} must be >= (0.70+${add}) x 0.50`);
+  } finally { config.pricing.obParityEnabled = _obp; }
 });
 
 test('MoV leg is NOT bumped by the MMA favorite markup', async () => {

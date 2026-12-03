@@ -11,14 +11,16 @@ const calib = require('../services/fair-calibration');
 
 const KEYS = ['twoLegBookMatchPercent', 'xgBookMatchPercent', 'twoLegBookMatchMinEdgePct', 'crossGameFactorPercent', 'crossGameWidenPercent', 'twoLegFactorPercent',
   'twoLegWidenPercent', 'calibEnabled', 'calibFloorMult', 'calibMinMarginPct', 'minTheoEdgePct', 'maxRiskPerParlay', 'maxOdds',
-  'maxExposurePerTeam', 'maxExposurePerGame', 'maxRawExposurePerTeam'];
+  'maxExposurePerTeam', 'maxExposurePerGame', 'maxRawExposurePerTeam', 'obParityEnabled'];
 const saved = {};
 const stubs = {};
 function setup(o = {}) {
   for (const k of KEYS) saved[k] = config.pricing[k];
   Object.assign(config.pricing, { twoLegBookMatchPercent: 50, xgBookMatchPercent: 0, twoLegBookMatchMinEdgePct: 1, crossGameFactorPercent: 0, crossGameWidenPercent: 0,
     twoLegFactorPercent: 0, twoLegWidenPercent: 0, calibEnabled: true, calibFloorMult: 1.1, calibMinMarginPct: 8, minTheoEdgePct: 0,
-    maxRiskPerParlay: 3000, maxOdds: 50000, maxExposurePerTeam: 1e9, maxExposurePerGame: 1e9, maxRawExposurePerTeam: 1e9 }, o);
+    maxRiskPerParlay: 3000, maxOdds: 50000, maxExposurePerTeam: 1e9, maxExposurePerGame: 1e9, maxRawExposurePerTeam: 1e9,
+    // An all-ask parlay is priced at the order book's product (12/3) and no book-match arm applies; this pins the arm.
+    obParityEnabled: false }, o);
   calib.__setCellsForTest(new Map());
   for (const k of ['getFairProb', 'isStaleForEvent', 'isEventStalePreGame', 'getFanDuelOdds', 'getDraftKingsOdds', 'getPinnacleOdds']) stubs[k] = oddsFeed[k];
   stubs.lookup = lineManager.lookupLine;

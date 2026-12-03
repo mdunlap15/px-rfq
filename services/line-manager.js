@@ -2494,7 +2494,7 @@ async function _seedPropsForEvent(ctx, setLine = _setSeedLine) {
               fairProbUnder: lookup.fairProbUnder,
               booksWithBothSides: lookup.booksWithBothSides,
               propBooks: lookup.books,
-              propBestRaw: _propBestRaw(lookup.bestRawOver, lookup.bestRawUnder),
+              propBestRaw: _propBestRaw(lookup.bestRawOver, lookup.bestRawUnder, lookup.medianRawOver, lookup.medianRawUnder),
               ..._propFairMeta(lookup, sel.selection),
               propSource: lookup.source || 'theoddsapi',
               propFetchedAt: lookup.fetchedAt || Date.now(),
@@ -2535,10 +2535,17 @@ function _propFairMeta(lookup, selection) {
 // Most generous raw implied any book posts per side at the registered line
 // ({over, under}, null when no book posts that side) — the prop-book cap's
 // reference (pricer.js, config.pricing.propBookCapPercent).
-function _propBestRaw(over, under) {
+// medOver / medUnder (2026-12-03): the books' MEDIAN raw implied per side —
+// the order book's football prop price is built off it (ob-parity legAsk).
+function _propBestRaw(over, under, medOver, medUnder) {
   const ok = v => (Number.isFinite(v) && v > 0 && v < 1) ? Math.round(v * 1e6) / 1e6 : null;
   const o = ok(over), u = ok(under);
-  return (o == null && u == null) ? null : { over: o, under: u };
+  if (o == null && u == null) return null;
+  const out = { over: o, under: u };
+  const mo = ok(medOver), mu = ok(medUnder);
+  if (mo != null) out.medOver = mo;
+  if (mu != null) out.medUnder = mu;
+  return out;
 }
 const _sameLine = (a, b) => !!a && !!b && a.marketType === b.marketType
   && a.selection === b.selection && a.line === b.line && a.pxEventId === b.pxEventId;
@@ -5216,7 +5223,7 @@ async function resolveUnknownLine(rfqLeg) {
                     fairProbUnder: lookup.fairProbUnder,
                     booksWithBothSides: lookup.booksWithBothSides,
                     propBooks: lookup.books,
-                    propBestRaw: _propBestRaw(lookup.bestRawOver, lookup.bestRawUnder),
+                    propBestRaw: _propBestRaw(lookup.bestRawOver, lookup.bestRawUnder, lookup.medianRawOver, lookup.medianRawUnder),
                     ..._propFairMeta(lookup, matchingProp.selection),
                     propSource: 'theoddsapi',
                     propFetchedAt: lookup.fetchedAt || Date.now(),

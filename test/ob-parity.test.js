@@ -13,81 +13,154 @@ const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 const inMin = (m) => new Date(Date.now() + m * 60000).toISOString();
 const li = (o) => Object.assign({ lineId: 'x', sport: 'basketball_nba', marketType: 'moneyline', oddsApiSelection: 'home', oddsApiMarket: 'h2h', startTime: inMin(600) }, o);
 
-// ---- per-leg ask ---------------------------------------------------------
-test('legAsk: NBA = exactly 4% EV on our side, moved either way; never below fair', () => {
+// NBA game lines are paused on the order book (12/3); most fixtures below use
+// NBA legs as generic in-scope legs, so the pause is off here and tested on its own.
+config.pricing.obNbaGamePaused = false;
+
+// ---- PX ladder rungs -------------------------------------------------------
+test('ladder: one rung = one step on the PX ladder (1 to 130, 2 to 200, 5 to 500 ...); band lengthens the order book side at +150', () => {
+  assert.strictEqual(ob.LADDER.length, 555, 'PX ladder 12/3: 555 rungs');
+  assert.ok(near(ob.rungMoreGenerous(110 / 210), 109 / 209), '-110 -> -109');
+  assert.ok(near(ob.rungLessGenerous(110 / 210), 111 / 211), '-110 -> -111');
+  assert.ok(near(ob.rungMoreGenerous(0.5), 100 / 201), 'even -> +101');
+  assert.ok(near(ob.rungLessGenerous(150 / 250), 152 / 252), '-150 -> -152 (2-point steps)');
+  assert.ok(near(ob.rungMoreGenerous(100 / 350), 100 / 355), '+250 -> +255 (5-point steps)');
+  assert.ok(near(ob.band(0.6), 152 / 252), 'bettor at -150: order book lengthens its +150 one rung');
+  assert.ok(near(ob.band(122 / 222), 122 / 222), 'below -150: no band (snapped only)');
+});
+
+// ---- per-leg ask (the order book's rules, 12/3) ----------------------------
+test('legAsk: NBA game = exactly 4% EV on our side; NBA yes/no prop YES = max(raw, fair)', () => {
   const f = 0.55;
   const a = ob.legAsk({ li: li({}), f, raw: 0.70, vigged: 0.6 });
   assert.ok(near(a.q, (f + 0.04) / 1.04), 'q = (f + e)/(1 + e) regardless of raw / vig');
   assert.strictEqual(a.rule, 'nba_ev4');
-  // EV on our side at that price is exactly 4%: (q - f)/(1 - q)
   assert.ok(near((a.q - f) / (1 - a.q), 0.04, 1e-12));
+  const y = ob.legAsk({ li: li({ marketType: 'player_double_double', oddsApiSelection: 'yes' }), f: 0.25, raw: 0.3 });
+  assert.ok(near(y.q, 0.3));
+  const y2 = ob.legAsk({ li: li({ marketType: 'player_double_double', oddsApiSelection: 'yes' }), f: 0.25, raw: null, vigged: 0.27 });
+  assert.ok(near(y2.q, 0.27) && y2.fallback === true, 'no book price: RFQ vig stands in, marked fallback');
 });
 
-test('legAsk: NFL / CFB game lines = raw mirror minus the 1pp concession, floored at fair', () => {
-  const a = ob.legAsk({ li: li({ sport: 'americanfootball_nfl' }), f: 0.50, raw: 0.5238, vigged: 0.51 });
-  assert.ok(near(a.q, 0.5138, 1e-9));
-  const b = ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf' }), f: 0.52, raw: 0.525, vigged: 0.53 });
-  assert.ok(near(b.q, 0.52), 'raw - concession below fair -> fair');
+test('legAsk: NCAAB 4% EV; full-game OVER 7%; props 4%', () => {
+  const f = 0.5;
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'basketball_ncaab' }), f }).q, 0.54 / 1.04));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'basketball_ncaab', marketType: 'total', oddsApiSelection: 'over' }), f }).q, 0.57 / 1.07));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'basketball_ncaab', marketType: 'total', oddsApiSelection: 'under' }), f }).q, 0.54 / 1.04));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'basketball_ncaab', marketType: 'player_points', oddsApiSelection: 'over' }), f }).q, 0.54 / 1.04));
+  assert.ok(!ob.legAsk({ li: li({ sport: 'basketball_ncaab' }), f }).fallback, 'an EV rule needs no book price');
+});
+
+test('legAsk: NFL = median raw one rung more generous; receptions UNDER outside T-90 at >= 4% EV; no raw -> fallback', () => {
+  const a = ob.legAsk({ li: li({ sport: 'americanfootball_nfl' }), f: 0.50, raw: 110 / 210, vigged: 0.51 });
+  assert.ok(near(a.q, 109 / 209));
+  assert.strictEqual(a.rule, 'nfl_mirror_rung');
+  const p = ob.legAsk({ li: li({ sport: 'americanfootball_nfl', marketType: 'player_pass_yds', oddsApiSelection: 'over' }), f: 0.5, raw: 115 / 215 });
+  assert.ok(near(p.q, 114 / 214), 'props: the same rule off the props median');
+  const far = ob.legAsk({ li: li({ sport: 'americanfootball_nfl', marketType: 'player_receptions', oddsApiSelection: 'under', startTime: inMin(200) }), f: 0.5, raw: 102 / 202 });
+  assert.ok(near(far.q, 0.54 / 1.04), 'receptions under 200 min out: 4% EV floor binds');
+  const close = ob.legAsk({ li: li({ sport: 'americanfootball_nfl', marketType: 'player_receptions', oddsApiSelection: 'under', startTime: inMin(60) }), f: 0.5, raw: 102 / 202 });
+  assert.ok(near(close.q, 101 / 201), 'inside T-90: the plain rung');
   const c = ob.legAsk({ li: li({ sport: 'americanfootball_nfl' }), f: 0.5, raw: null, vigged: 0.512 });
-  assert.ok(near(c.q, 0.512), 'no book raw -> RFQ per-leg vig');
+  assert.ok(near(c.q, 0.512) && c.fallback === true, 'no book raw -> RFQ per-leg vig, marked fallback');
+  const b = ob.legAsk({ li: li({ sport: 'americanfootball_nfl' }), f: 0.53, raw: 110 / 210 });
+  assert.ok(near(b.q, 0.53), 'never below fair');
 });
 
-test('legAsk: tennis raw - 0.5pp; tennis spreads left to their own block; NHL raw mirror; NHL prop under +3pp', () => {
-  assert.ok(near(ob.legAsk({ li: li({ sport: 'tennis' }), f: 0.6, raw: 0.63 }).q, 0.625));
+test('legAsk: CFB = median raw, band at -150; 1H / Q1 below 2.5% EV declines; props out of scope', () => {
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf' }), f: 0.58, raw: 0.6 }).q, 152 / 252));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf' }), f: 0.5, raw: 122 / 222 }).q, 122 / 222), 'no concession, no band below -150');
+  const d = ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf', marketType: 'spread', oddsApiMarket: 'spreads_h1' }), f: 0.515, raw: 110 / 210 });
+  assert.strictEqual(d.decline, 'ob_min_ev');
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf', marketType: 'spread', oddsApiMarket: 'spreads_h1' }), f: 0.5, raw: 110 / 210 }).q, 110 / 210));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf', marketType: 'spread', oddsApiMarket: 'spreads' }), f: 0.515, raw: 110 / 210 }).q, 110 / 210), 'full game: no EV floor');
+  assert.strictEqual(ob.legAsk({ li: li({ sport: 'americanfootball_ncaaf', marketType: 'player_pass_yds', oddsApiSelection: 'over' }), f: 0.5, raw: 0.52 }), null);
+});
+
+test('legAsk: tennis raw + band - 0.25pp; spreads left to their own block', () => {
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'tennis' }), f: 0.6, raw: 170 / 270 }).q, 172 / 272 - 0.0025), 'band at -170 then give back');
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'tennis' }), f: 0.53, raw: 122 / 222 }).q, 122 / 222 - 0.0025));
   assert.strictEqual(ob.legAsk({ li: li({ sport: 'tennis', marketType: 'spread' }), f: 0.6, raw: 0.63 }), null);
-  assert.ok(near(ob.legAsk({ li: li({ sport: 'icehockey_nhl' }), f: 0.55, raw: 0.57 }).q, 0.57));
-  const u = ob.legAsk({ li: li({ sport: 'icehockey_nhl', marketType: 'player_shots_on_goal', oddsApiSelection: 'under' }), f: 0.5, vigged: 0.51 });
-  assert.ok(near(u.q, 0.54));
-  const o = ob.legAsk({ li: li({ sport: 'icehockey_nhl', marketType: 'player_shots_on_goal', oddsApiSelection: 'over' }), f: 0.5, vigged: 0.51 });
-  assert.ok(near(o.q, 0.51));
 });
 
-test('legAsk: soccer two-way >= 1.2% EV over the mirror; 3-way YES = exact consensus mirror; out-of-scope sport -> null', () => {
-  const s = ob.legAsk({ li: li({ sport: 'soccer_epl' }), f: 0.5, raw: 0.501 });
-  assert.ok(near(s.q, (0.5 + 0.012) / 1.012), 'EV floor binds above a thin mirror');
+test('legAsk: NHL game = Pinnacle mirror >= 4% EV; team totals mirror; periods >= 3% EV; props mirror + band', () => {
+  const nhl = (o) => li(Object.assign({ sport: 'icehockey_nhl' }, o));
+  const a = ob.legAsk({ li: nhl({}), f: 0.55, raw: 0.58, pin: 0.57 });
+  assert.ok(near(a.q, 0.57)); assert.strictEqual(a.rule, 'nhl_pin_mirror_ev4');
+  assert.ok(near(ob.legAsk({ li: nhl({}), f: 0.55, raw: 0.56, pin: null }).q, 0.59 / 1.04), '4% EV floor binds');
+  assert.ok(near(ob.legAsk({ li: nhl({ marketType: 'team_total', oddsApiSelection: 'over' }), f: 0.5, raw: 0.53 }).q, 0.53));
+  assert.ok(near(ob.legAsk({ li: nhl({ marketType: 'moneyline_p1', oddsApiMarket: 'h2h_p1' }), f: 0.5, raw: 0.51 }).q, 0.53 / 1.03));
+  assert.ok(near(ob.legAsk({ li: nhl({ marketType: 'player_shots_on_goal', oddsApiSelection: 'under' }), f: 0.58, raw: 0.62 }).q, 166 / 266), 'under: band, no shade (12/3: 0)');
+  const fb = ob.legAsk({ li: nhl({ marketType: 'player_shots_on_goal', oddsApiSelection: 'over' }), f: 0.5, vigged: 0.51 });
+  assert.ok(near(fb.q, 0.51) && fb.fallback === true);
+});
+
+test('legAsk: soccer two-way = rung more generous, >= 1.2% EV; 3-way YES mirror; golf 4% EV; UFC ML max(raw, 3% on our side); MLB out of scope', () => {
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'soccer_epl' }), f: 0.5, raw: 0.501 }).q, 0.512 / 1.012), 'EV floor binds above a thin mirror');
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'soccer_epl' }), f: 0.5, raw: 122 / 222 }).q, 121 / 221));
   assert.ok(near(ob.legAsk({ li: li({ sport: 'soccer_epl', marketType: 'soccer_win_3way' }), f: 0.4, raw: 0.43 }).q, 0.43));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'golf_matchups', marketType: 'golf_matchup' }), f: 0.5 }).q, 0.54 / 1.04));
+  assert.strictEqual(ob.legAsk({ li: li({ sport: 'golf_matchups', marketType: 'golf_matchup_spread' }), f: 0.5 }), null);
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'mma_mixed_martial_arts' }), f: 0.6, raw: 0.62 }).q, 0.62));
+  assert.ok(near(ob.legAsk({ li: li({ sport: 'mma_mixed_martial_arts' }), f: 0.6, raw: 0.605 }).q, 1 - 0.4 / 1.03));
+  assert.strictEqual(ob.legAsk({ li: li({ sport: 'mma_mixed_martial_arts', marketType: 'mov_ko' }), f: 0.2, raw: 0.22 }), null, 'MoV keeps its own mirror');
   assert.strictEqual(ob.legAsk({ li: li({ sport: 'baseball_mlb' }), f: 0.5, raw: 0.52 }), null);
   config.pricing.obLegAskEnabled = false;
   try { assert.strictEqual(ob.legAsk({ li: li({}), f: 0.5 }), null); } finally { config.pricing.obLegAskEnabled = true; }
 });
 
-test('scorerYesAsk: TD / NHL goal YES between +300 and +999 costs raw + 3pp; deeper keeps raw; never below fair', () => {
-  const td = li({ sport: 'americanfootball_nfl', marketType: 'player_anytime_td', oddsApiSelection: 'over' });
-  assert.ok(near(ob.scorerYesAsk(td, 0.20, 0.18), 0.23));
-  assert.ok(near(ob.scorerYesAsk(td, 0.05, 0.04), 0.05), 'past +999: no lengthening');
+test('scorerYesAsk: NFL anytime / first TD YES between +300 and +999 costs raw + 3pp; last TD and NHL goal = max(raw, fair)', () => {
+  const td = (mt) => li({ sport: 'americanfootball_nfl', marketType: mt, oddsApiSelection: 'over' });
+  assert.ok(near(ob.scorerYesAsk(td('player_anytime_td'), 0.20, 0.18), 0.23));
+  assert.ok(near(ob.scorerYesAsk(td('player_1st_td'), 0.20, 0.18), 0.23));
+  assert.ok(near(ob.scorerYesAsk(td('player_last_td'), 0.20, 0.18), 0.20));
+  assert.ok(near(ob.scorerYesAsk(td('player_anytime_td'), 0.05, 0.04), 0.05), 'past +999: no lengthening');
+  assert.ok(near(ob.scorerYesAsk(li({ sport: 'icehockey_nhl', marketType: 'player_goal_scorer' }), 0.2, 0.18), 0.2), 'NHL goal: no lengthening');
   assert.ok(near(ob.scorerYesAsk(li({ sport: 'icehockey_nhl', marketType: 'player_goal_scorer' }), 0.2, 0.25), 0.25), 'fair clamp');
   assert.strictEqual(ob.scorerYesAsk(li({ sport: 'basketball_nba', marketType: 'player_points' }), 0.2, 0.2), null);
 });
 
 // ---- gates -----------------------------------------------------------------
-test('start cutoffs: NFL/NBA/NHL 30s, CFB 2 min, soccer 5 min, tennis 15 min, NFL 1Q 15 min; MLB none', () => {
+test('start cutoffs: NFL/NBA/NHL/NCAAB 30s, CFB 150s, soccer / golf / UFC 330s, tennis 930s, NFL 1Q 15 min; MLB none', () => {
   const g = (o, m) => ob.legGate(li(Object.assign({ startTime: inMin(m) }, o)), { fairProb: 0.5 });
   assert.strictEqual(g({ sport: 'americanfootball_nfl' }, 0.4).reason, 'ob_start_cutoff');
   assert.strictEqual(g({ sport: 'americanfootball_nfl' }, 0.6), null);
-  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 1.5).reason, 'ob_start_cutoff');
-  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 2.5), null);
-  assert.strictEqual(g({ sport: 'soccer_epl' }, 4).reason, 'ob_start_cutoff');
-  assert.strictEqual(g({ sport: 'tennis' }, 14).reason, 'ob_start_cutoff');
-  assert.strictEqual(g({ sport: 'tennis' }, 16), null);
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 2.4).reason, 'ob_start_cutoff');
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 2.6), null);
+  assert.strictEqual(g({ sport: 'soccer_epl' }, 5.4).reason, 'ob_start_cutoff');
+  assert.strictEqual(g({ sport: 'golf_matchups', marketType: 'golf_matchup' }, 5.4).reason, 'ob_start_cutoff');
+  assert.strictEqual(g({ sport: 'golf_matchups', marketType: 'golf_matchup' }, 5.6), null);
+  assert.strictEqual(g({ sport: 'mma_mixed_martial_arts' }, 5.4).reason, 'ob_start_cutoff');
+  assert.strictEqual(g({ sport: 'tennis' }, 15.4).reason, 'ob_start_cutoff');
+  assert.strictEqual(g({ sport: 'tennis' }, 15.6), null);
   assert.strictEqual(g({ sport: 'americanfootball_nfl', oddsApiMarket: 'spreads_q1' }, 14).reason, 'ob_start_cutoff');
   assert.strictEqual(g({ sport: 'americanfootball_nfl', oddsApiMarket: 'spreads_q1' }, 16), null);
   assert.strictEqual(g({ sport: 'basketball_ncaab' }, 0.3).reason, 'ob_start_cutoff');
   assert.strictEqual(g({ sport: 'baseball_mlb' }, 0.3), null);
 });
 
-test('windows: props / soccer / tennis exactly the order book; game lines unwindowed', () => {
+test('windows: props / soccer / tennis exactly the order book (NFL count props T-90, receptions under T-6h, NCAAB props T-60); game lines unwindowed', () => {
   const g = (o, m, f = 0.4) => ob.legGate(li(Object.assign({ startTime: inMin(m) }, o)), { fairProb: f });
   assert.strictEqual(g({ marketType: 'player_points', oddsApiSelection: 'over' }, 25).reason, 'ob_window');
   assert.strictEqual(g({ marketType: 'player_points', oddsApiSelection: 'over' }, 15), null);
   assert.strictEqual(g({ sport: 'soccer_epl' }, 35).reason, 'ob_window');
   assert.strictEqual(g({ sport: 'soccer_epl' }, 25), null);
   assert.strictEqual(g({ sport: 'tennis' }, 200).reason, 'ob_window');
-  assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_pass_yds', oddsApiSelection: 'over' }, 370).reason, 'ob_window');
-  assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_pass_yds', oddsApiSelection: 'over' }, 350), null);
-  assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_sacks', oddsApiSelection: 'over' }, 100).reason, 'ob_window');
-  assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_anytime_td', oddsApiSelection: 'over' }, 700, 0.2), null);
+  const nfl = (mt, s) => ({ sport: 'americanfootball_nfl', marketType: mt, oddsApiSelection: s || 'over' });
+  assert.strictEqual(g(nfl('player_pass_yds'), 370).reason, 'ob_window');
+  assert.strictEqual(g(nfl('player_pass_yds'), 350), null);
+  assert.strictEqual(g(nfl('player_sacks'), 100).reason, 'ob_window');
+  assert.strictEqual(g(nfl('player_anytime_td'), 700, 0.2), null);
+  assert.strictEqual(g(nfl('player_receptions'), 100).reason, 'ob_window', 'receptions OVER only inside T-90');
+  assert.strictEqual(g(nfl('player_receptions'), 80), null);
+  assert.strictEqual(g(nfl('player_rush_attempts'), 100).reason, 'ob_window');
+  assert.strictEqual(g(nfl('player_receptions', 'under'), 300), null, 'receptions UNDER from T-6h');
+  assert.strictEqual(g(nfl('player_receptions', 'under'), 370).reason, 'ob_window');
+  assert.strictEqual(g({ sport: 'basketball_ncaab', marketType: 'player_points', oddsApiSelection: 'over' }, 70).reason, 'ob_window');
+  assert.strictEqual(g({ sport: 'basketball_ncaab', marketType: 'player_points', oddsApiSelection: 'over' }, 50), null);
   assert.strictEqual(g({ sport: 'icehockey_nhl', marketType: 'player_shots_on_goal', oddsApiSelection: 'over', propBooks: 6 }, 70).reason, 'ob_window');
-  assert.strictEqual(g({}, 2000), null, 'NBA game line 33h out: no window');
+  assert.strictEqual(g({}, 2000), null, 'NBA game line 33h out: no window (pause off)');
+  assert.strictEqual(g({ sport: 'basketball_ncaab' }, 2000), null, 'NCAAB game line: RFQ keeps its wider window');
   assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 2000), null);
   assert.strictEqual(ob.legGate(li({ sport: 'soccer_epl', startTime: null }), { fairProb: 0.4 }).reason, 'ob_window_unknown_start', 'unknown start fails closed');
   config.pricing.obWindows = { soccer: 60 };
@@ -99,40 +172,61 @@ test('odds limits are on the order book side (bettor heavy favourite)', () => {
   assert.strictEqual(g({ sport: 'icehockey_nhl' }, 0.76).reason, 'ob_odds_limit');
   assert.strictEqual(g({ sport: 'icehockey_nhl' }, 0.75).reason, 'ob_odds_limit', '+300 exactly is out');
   assert.strictEqual(g({ sport: 'icehockey_nhl' }, 0.74), null);
+  assert.strictEqual(g({ sport: 'icehockey_nhl', marketType: 'player_shots_on_goal', oddsApiSelection: 'over', startTime: inMin(30), propBooks: 6 }, 0.76).reason, 'ob_odds_limit', 'NHL props: nothing at 75%+');
   assert.strictEqual(g({ sport: 'tennis', startTime: inMin(60) }, 0.81).reason, 'ob_odds_limit');
   assert.strictEqual(g({ sport: 'tennis', startTime: inMin(60) }, 0.79), null);
   assert.strictEqual(g({ sport: 'tennis', marketType: 'first_set_moneyline', startTime: inMin(60) }, 0.76).reason, 'ob_odds_limit');
   assert.strictEqual(g({ sport: 'americanfootball_ncaaf', marketType: 'spread' }, 0.90).reason, 'ob_odds_limit');
   assert.strictEqual(g({ sport: 'americanfootball_ncaaf', marketType: 'spread' }, 0.88), null);
-  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 0.18).reason, 'ob_odds_limit', 'CFB ML with the dog past +400 declines either side');
-  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 0.82).reason, 'ob_odds_limit');
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 0.16).reason, 'ob_odds_limit', 'CFB ML with a side past +500 declines either side');
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 0.84).reason, 'ob_odds_limit');
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf' }, 0.18), null, '+400..+500 lists now');
+  assert.strictEqual(g({ sport: 'mma_mixed_martial_arts', startTime: inMin(60) }, 0.84).reason, 'ob_odds_limit', 'UFC: nothing past +500');
+  assert.strictEqual(g({ sport: 'mma_mixed_martial_arts', startTime: inMin(60) }, 0.82), null);
+  assert.strictEqual(g({ marketType: 'player_points', oddsApiSelection: 'over', startTime: inMin(10) }, 0.76).reason, 'ob_odds_limit', 'NBA O/U props: bettor side <= 75%');
   assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_anytime_td', oddsApiSelection: 'over', startTime: inMin(100) }, 0.30).reason, 'ob_odds_limit');
   assert.strictEqual(g({ sport: 'americanfootball_nfl', marketType: 'player_anytime_td', oddsApiSelection: 'over', startTime: inMin(100) }, 0.24), null);
-  assert.strictEqual(g({ sport: 'basketball_nba' }, 0.9), null, 'NBA game lines: no odds limit');
+  assert.strictEqual(g({ sport: 'basketball_ncaab' }, 0.9), null, 'NCAAB game lines: no odds limit');
 });
 
-test('prop book minimums at our point: CFB 4, NBA 4, NHL 5; unknown count does not gate', () => {
+test('prop book minimums at our point: CFB 4, NBA 4, NHL 5, NCAAB 5; unknown count does not gate', () => {
   const g = (o) => ob.legGate(li(Object.assign({ startTime: inMin(10), oddsApiSelection: 'over' }, o)), { fairProb: 0.5 });
   assert.strictEqual(g({ sport: 'icehockey_nhl', marketType: 'player_points', booksWithBothSides: 4 }).reason, 'ob_min_books');
   assert.strictEqual(g({ sport: 'icehockey_nhl', marketType: 'player_points', booksWithBothSides: 5 }), null);
   assert.strictEqual(g({ marketType: 'player_points', booksWithBothSides: 3 }).reason, 'ob_min_books');
   assert.strictEqual(g({ marketType: 'player_points', booksWithBothSides: 0, propBooks: 4 }), null, 'one-sided count');
-  assert.strictEqual(g({ sport: 'americanfootball_ncaaf', marketType: 'player_pass_yds', booksWithBothSides: 3 }).reason, 'ob_min_books');
+  assert.strictEqual(g({ sport: 'basketball_ncaab', marketType: 'player_points', booksWithBothSides: 4 }).reason, 'ob_min_books');
+  assert.strictEqual(g({ sport: 'basketball_ncaab', marketType: 'player_points', booksWithBothSides: 5 }), null);
+  assert.strictEqual(g({ sport: 'americanfootball_ncaaf', marketType: 'player_pass_yds', booksWithBothSides: 3 }).reason, 'ob_market_off', 'CFB props are off');
+  config.pricing.obCfbPropsOff = false;
+  try { assert.strictEqual(g({ sport: 'americanfootball_ncaaf', marketType: 'player_pass_yds', booksWithBothSides: 3 }).reason, 'ob_min_books'); } finally { config.pricing.obCfbPropsOff = true; }
   assert.strictEqual(g({ marketType: 'player_points' }), null);
 });
 
-test('registration scope: tennis total games, NHL puck line / team / period totals, soccer double chance / team totals / 3-way NO', () => {
+test('registration scope: tennis total games, NHL period totals past P1 / saves under, soccer double chance / team totals / 3-way NO, CFB props, NBA game pause', () => {
   const r = (o) => ob.registrationRefusal(li(Object.assign({ startTime: inMin(10) }, o)));
   assert.strictEqual(r({ sport: 'tennis', marketType: 'total' }), 'ob_market_off');
   assert.strictEqual(r({ sport: 'tennis', marketType: 'total_sets' }), null);
-  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'spread' }), 'ob_market_off');
-  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'team_total' }), 'ob_market_off');
-  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'total', oddsApiMarket: 'totals_p1' }), 'ob_market_off');
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'spread' }), null, 'puck line listed (12/3)');
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'team_total' }), null, 'team totals listed (12/3)');
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'total', oddsApiMarket: 'totals_p1' }), null);
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'total', oddsApiMarket: 'totals_p2' }), 'ob_market_off');
   assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'total', oddsApiMarket: 'totals' }), null);
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'player_total_saves', oddsApiSelection: 'under' }), 'ob_market_off');
+  assert.strictEqual(r({ sport: 'icehockey_nhl', marketType: 'player_total_saves', oddsApiSelection: 'over' }), null);
+  assert.strictEqual(r({ sport: 'americanfootball_ncaaf', marketType: 'player_anytime_td', oddsApiSelection: 'over' }), 'ob_market_off');
   assert.strictEqual(r({ sport: 'soccer_epl', marketType: 'double_chance' }), 'ob_market_off');
   assert.strictEqual(r({ sport: 'soccer_epl', marketType: 'soccer_win_3way', oddsApiSelection: 'no_home' }), 'ob_market_off');
   assert.strictEqual(r({ sport: 'soccer_epl', marketType: 'soccer_win_3way', oddsApiSelection: 'home' }), null);
   assert.strictEqual(r({ sport: 'baseball_mlb', marketType: 'spread' }), null);
+  assert.strictEqual(r({}), null, 'NBA game line with the pause off');
+  config.pricing.obNbaGamePaused = true;
+  try {
+    assert.strictEqual(r({}), 'ob_paused', 'NBA game lines paused');
+    assert.strictEqual(r({ marketType: 'spread' }), 'ob_paused');
+    assert.strictEqual(r({ marketType: 'player_points', oddsApiSelection: 'over' }), null, 'NBA props still list');
+    assert.strictEqual(ob.legGate(li({ startTime: inMin(600) }), { fairProb: 0.5 }).reason, 'ob_paused');
+  } finally { config.pricing.obNbaGamePaused = false; }
   config.pricing.obParityEnabled = false;
   try { assert.strictEqual(r({ sport: 'tennis', marketType: 'total' }), null, 'master switch'); } finally { config.pricing.obParityEnabled = true; }
 });
@@ -341,22 +435,65 @@ test('registration: the seed insert refuses a line the order book does not list,
   assert.strictEqual(tg._marketDenied, true, 'tennis total games off');
 });
 
-test('calibration floor: kept on 2-leg all-OB parlays, skipped (EV-only) on 3+ legs', async () => {
+test('order-book-priced parlay: product of the order-book leg prices, floored only at calibrated break-even + obCalibMarginPct', async () => {
   setup({ calibEnabled: true });
-  const fm = config.pricing.calibFloorMult, mm = config.pricing.calibMinMarginPct;
-  config.pricing.calibFloorMult = 1.1; config.pricing.calibMinMarginPct = 8;
+  const fm = config.pricing.calibFloorMult, mm = config.pricing.calibMinMarginPct, om = config.pricing.obCalibMarginPct;
+  config.pricing.calibFloorMult = 1.1; config.pricing.calibMinMarginPct = 8; config.pricing.obCalibMarginPct = 1;
   try {
     oddsFeed.getFairProb = () => 0.5;
     oddsFeed.getFanDuelOdds = () => -110;
     oddsFeed.getDraftKingsOdds = () => -110;
     const q = (0.5 + 0.04) / 1.04;
+    // 3 NBA legs: asks multiply to ~1.12x fair, above calibrated 1.10 x 1.01 -> the asks set the price.
     const three = await pricer.priceParlay(['K1', 'K2', 'K3'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-k3' });
     assert.ok(three && three.meta, JSON.stringify(pricer.priceParlay._lastFailure));
-    assert.ok(near(three.meta.offeredImpliedProb, q ** 3, 2e-5), 'no calibration floor on 3 legs: ' + three.meta.offeredImpliedProb);
-    assert.strictEqual(three.meta.calib.skipped, 'ob_parity');
+    assert.strictEqual(three.meta.obPriced, true);
+    assert.ok(near(three.meta.offeredImpliedProb, q ** 3, 2e-5), 'asks above the floor: ' + three.meta.offeredImpliedProb);
+    assert.strictEqual(three.meta.calib.applied, false);
+    assert.strictEqual(three.meta.calib.minMarginPct, 1, 'order-book margin, not calibMinMarginPct');
+    // 2 NBA legs: asks ~1.078x fair, below 1.10 x 1.01 -> the floor binds at exactly calFair x 1.01.
     const two = await pricer.priceParlay(['K4', 'K5'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-k2' });
-    assert.ok(two.meta.offeredImpliedProb >= 0.25 * 1.1 * 1.08 - 1e-6, '2 legs keep the floor: ' + two.meta.offeredImpliedProb);
-  } finally { config.pricing.calibFloorMult = fm; config.pricing.calibMinMarginPct = mm; teardown(); }
+    assert.strictEqual(two.meta.calib.applied, true);
+    assert.ok(near(two.meta.offeredImpliedProb, 0.25 * 1.1 * 1.01, 2e-5), '2 legs floored at break-even + 1%: ' + two.meta.offeredImpliedProb);
+    // The margin is a runtime key.
+    config.pricing.obCalibMarginPct = 5;
+    const two5 = await pricer.priceParlay(['K6', 'K7'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-k2b' });
+    assert.ok(near(two5.meta.offeredImpliedProb, 0.25 * 1.1 * 1.05, 2e-5));
+    // Switch off -> the general calibration margin (8%) applies again.
+    config.pricing.obParlayProductEnabled = false;
+    const off = await pricer.priceParlay(['K8', 'K9', 'K10'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-k3off' });
+    assert.strictEqual(off.meta.obPriced, false);
+    assert.ok(near(off.meta.offeredImpliedProb, 0.125 * 1.1 * 1.08, 2e-5));
+  } finally {
+    config.pricing.calibFloorMult = fm; config.pricing.calibMinMarginPct = mm; config.pricing.obCalibMarginPct = om;
+    config.pricing.obParlayProductEnabled = true; teardown();
+  }
+});
+
+test('order-book-priced parlay: no parlay-level A/B layer touches it (factors, widen, narrow, book-match, trims)', async () => {
+  setup({ crossGameFactorPercent: 100, twoLegFactorPercent: 100, crossGameWidenPercent: 100, segNarrowPercent: 100,
+    xgBookMatchPercent: 100, twoLegBookMatchPercent: 100, twoLegWidenPercent: 100 });
+  const ex = config.pricing.crossGameFactorExcludeSports;
+  config.pricing.crossGameFactorExcludeSports = [];
+  try {
+    oddsFeed.getFairProb = () => 0.5;
+    oddsFeed.getFanDuelOdds = () => -110;
+    oddsFeed.getDraftKingsOdds = () => -110;
+    oddsFeed.getPinnacleOdds = () => -110;
+    const q = (0.5 + 0.04) / 1.04;
+    const r = await pricer.priceParlay(['L1', 'L2', 'L3'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-layers3' });
+    assert.ok(r && r.meta, JSON.stringify(pricer.priceParlay._lastFailure));
+    assert.ok(near(r.meta.offeredImpliedProb, q ** 3, 2e-5), 'exactly the product of the asks: ' + r.meta.offeredImpliedProb);
+    assert.ok(near(r.meta.fairParlayProb, 0.125, 1e-6), 'no selection factor on the fair');
+    for (const k of ['xgFactorArm', 'xgWidenArm', 'segNarrowArm', 'xgBookMatchArm']) assert.strictEqual(r.meta[k], null, k);
+    const r2 = await pricer.priceParlay(['L4', 'L5'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-layers2' });
+    for (const k of ['twoLegFactorArm', 'twoLegWidenArm', 'twoLegBookMatchArm', 'xgFactorArm']) assert.strictEqual(r2.meta[k], null, k);
+    assert.ok(near(r2.meta.offeredImpliedProb, q ** 2, 2e-5));
+    // A ticket with a leg the order book does not price keeps the layers.
+    const mixed = await pricer.priceParlay([mk('L6', 'basketball_nba', 300), mk('L7', 'baseball_mlb', 300), mk('L8', 'basketball_nba', 300)], { parlayId: 'obp-layers-mixed' });
+    assert.ok(mixed && mixed.meta, JSON.stringify(pricer.priceParlay._lastFailure));
+    assert.strictEqual(mixed.meta.obPriced, false);
+  } finally { config.pricing.crossGameFactorExcludeSports = ex; teardown(); }
 });
 
 test('relay ask / hold (poster-service extension, read back-compatibly): ask prices the leg, hold declines it', async () => {
@@ -452,7 +589,7 @@ test('order-book holds (kv px_rfq_holds): line, sibling, event, player (+rush sc
 });
 
 // SEGMENT NARROW A/B (2026-11-20): its cap never undercuts the order book's per-leg asks.
-test('segment narrow: the cap is floored at the product of the order-book per-leg asks', async () => {
+test('segment narrow: an order-book-priced ticket is out of scope and keeps the ask product', async () => {
   setup({ segNarrowPercent: 100 });
   try {
     oddsFeed.getFairProb = () => 0.5;
@@ -461,9 +598,7 @@ test('segment narrow: the cap is floored at the product of the order-book per-le
     oddsFeed.getPinnacleOdds = () => -110;
     const q = (0.5 + 0.04) / 1.04;   // NBA ask, ~fair +3.8% per leg -> ~+12% at 3 legs, past the +8% cap
     const r = await pricer.priceParlay(['N1', 'N2', 'N3'].map(e => mk(e, 'basketball_nba', 300)), { parlayId: 'obp-sgn' });
-    assert.strictEqual(r.meta.segNarrowArm, 'narrow');
-    assert.strictEqual(r.meta.segNarrowScope, 'bball_xg');
-    assert.strictEqual(r.meta.segNarrowObFloorBound, true);
+    assert.strictEqual(r.meta.segNarrowArm, null, 'an order-book-priced ticket is out of the narrow test');
     assert.ok(near(r.meta.offeredImpliedProb, q ** 3, 2e-5), 'stays at the order-book ask product, not raw x 1.08');
   } finally { teardown(); }
 });
@@ -483,4 +618,34 @@ test('cross-game widen is retired on tickets priced at the order book asks (stay
     const m = await pricer.priceParlay(['W4', 'W5', 'W6'].map(e => mk(e, 'baseball_mlb', 300)), { parlayId: 'obp-w2' });
     assert.strictEqual(m.meta.xgWidenArm, 'widen', 'MLB is out of parity scope, widen unchanged');
   } finally { config.pricing.crossGameWidenRelPct = rel; teardown(); }
+});
+
+test('priceParlay (12/3 rules): NCAAB parlay = product of the 4% asks; NBA game pause declines; CFB 1H below 2.5% EV declines', async () => {
+  setup();
+  try {
+    oddsFeed.getFairProb = () => 0.5;
+    oddsFeed.getFanDuelOdds = () => -110;
+    oddsFeed.getDraftKingsOdds = () => -110;
+    oddsFeed.getPinnacleOdds = () => -110;
+    const r = await pricer.priceParlay(['C1', 'C2'].map(e => mk(e, 'basketball_ncaab', 600)), { parlayId: 'obp-ncaab' });
+    assert.ok(r && r.meta, JSON.stringify(pricer.priceParlay._lastFailure));
+    assert.ok(near(r.meta.offeredImpliedProb, (0.54 / 1.04) ** 2, 2e-5), String(r.meta.offeredImpliedProb));
+    assert.strictEqual(r.meta.obPriced, true);
+    assert.deepStrictEqual(r.meta.legs.map(l => l.obAsk && l.obAsk.rule), ['ncaab_ev4', 'ncaab_ev4']);
+
+    config.pricing.obNbaGamePaused = true;
+    try {
+      const p = await pricer.priceParlay(['P1', 'P2'].map(e => mk(e, 'basketball_nba', 600)), { parlayId: 'obp-nbapause' });
+      assert.strictEqual(p, null);
+      assert.strictEqual(pricer.priceParlay._lastFailure.reason, 'ob_paused');
+    } finally { config.pricing.obNbaGamePaused = false; }
+
+    // CFB first-half spread at -110 with fair 51.5%: under the order book's 2.5% floor.
+    oddsFeed.getFairProb = () => 0.515;
+    const h1 = mk('H1', 'americanfootball_ncaaf', 600);
+    Object.assign(LINES[h1], { marketType: 'spread', oddsApiMarket: 'spreads_h1', line: -3.5 });
+    const d = await pricer.priceParlay([h1, mk('H2', 'basketball_ncaab', 600)], { parlayId: 'obp-cfbh1' });
+    assert.strictEqual(d, null);
+    assert.strictEqual(pricer.priceParlay._lastFailure.reason, 'ob_min_ev');
+  } finally { teardown(); }
 });

@@ -3103,7 +3103,7 @@ function priceParlay(legs, opts = {}) {
   // past -500 FV) bypass vig entirely — we quote DK's offered number for
   // those legs. Vig logic below applies only to the remaining legs.
   // ORDER-BOOK PARITY: PER-LEG ASK (2026-11-11, operator decision: "the order
-  // book's per-leg prices become the base"). Each in-scope leg (NFL/CFB/NBA/
+  // book's per-leg prices become the base"). Each in-scope leg (NFL/CFB/NBA/NCAAB/golf matchups/UFC ML/
   // NHL/tennis/soccer, not same-game, no manual override) is priced at what our
   // order book would charge a taker for that single bet — obParity.legAsk —
   // and becomes a book-mirror leg, so the parlay-level vig ladder (longshot /
@@ -3114,12 +3114,34 @@ function priceParlay(legs, opts = {}) {
   // the current leg prices).
   let obAskLegs = 0;
   if (!isSGPParlay && !opts.fairOnly) {
+    const _obAskOn = config.pricing.obParityEnabled !== false && config.pricing.obLegAskEnabled !== false;
     for (const l of pricedLegs) {
-      if (l.manualOddsApplied != null || !obParity.family(l.lineInfo)) continue;
-      if (l.bookPriceOverride != null) {
-        const raw = l.lineInfo.propMirrorRaw;
-        const q = raw > 0 ? obParity.scorerYesAsk(l.lineInfo, raw, l.fairProb) : null;
-        if (q != null) { l.obAsk = { q, rule: 'scorer_yes_lengthened', pre: l.bookPriceOverride }; l.bookPriceOverride = q; obAskLegs++; }
+      if (l.manualOddsApplied != null) continue;
+      const li = l.lineInfo || {};
+      // Legs already priced by an order-book method of their own (2026-12-03):
+      // UFC MoV (Bovada YES mirror, the stager's rule), MLB series (the order
+      // book's consensus + price_pair), elections (the order book's Kalshi /
+      // Polymarket mid + EV), soccer goalscorer (the order book's gs board) and
+      // tennis game spreads (the order book's 6% / 8% floors). They count as
+      // order-book-priced; their price is unchanged.
+      if (_obAskOn && l.bookPriceOverride != null) {
+        const fb = l.fairBasis;
+        const mirror = (typeof fb === 'string' && /^Bovada YES/.test(fb)) ? 'mov_bovada_mirror'
+          : fb === 'mlb_series_consensus' ? 'mlb_series_consensus'
+          : (fb && typeof fb === 'object' && fb.source === 'kalshi_polymarket_mid') ? 'election_mid_ev'
+          : fb === 'gs_relay_fd_dk' ? 'gs_relay'
+          : (li.sport === 'tennis' && li.marketType === 'spread' && config.pricing.tennisGameMarginEnabled !== false) ? 'tennis_spread_margin'
+          : null;
+        if (mirror) { l.obAsk = { q: l.bookPriceOverride, rule: mirror }; obAskLegs++; continue; }
+      }
+      const fam = obParity.family(li);
+      if (!fam) continue;
+      // Book-mirror legs (TD / NHL goal-scorer YES): the order book's scorer
+      // price. Golf matchup mirrors fall through to the order book's EV rule.
+      if (l.bookPriceOverride != null && fam !== 'golf') {
+        const raw = li.propMirrorRaw;
+        const q = raw > 0 ? obParity.scorerYesAsk(li, raw, l.fairProb) : null;
+        if (q != null) { l.obAsk = { q, rule: 'scorer_yes', pre: l.bookPriceOverride }; l.bookPriceOverride = q; obAskLegs++; }
         continue;
       }
       const raws = [
@@ -3127,7 +3149,14 @@ function priceParlay(legs, opts = {}) {
         bookImpliedForLeg(l, 'fanduelOdds', 'fanduelDNBProb'),
         bookImpliedForLeg(l, 'draftkingsOdds', 'draftkingsDNBProb'),
       ].filter(p => p != null && p > 0 && p < 1);
-      const raw = raws.length ? raws.reduce((a, b) => a + b, 0) / raws.length : null;
+      let raw = raws.length ? raws.reduce((a, b) => a + b, 0) / raws.length : null;
+      // Props: the books' median raw on the bettor's side at this line.
+      if (raw == null && obParity.isProp(li) && li.propBestRaw) {
+        const m = li.propBestRaw[String(li.selection || '').toLowerCase() === 'under' ? 'medUnder' : 'medOver'];
+        if (m > 0 && m < 1) raw = m;
+      }
+      const _pin = pinImplied(l);
+      const pin = _pin > 0 && _pin < 1 ? _pin : null;
       // The order book's own posted price for this side (relay ask) wins when fresh.
       const _rAsk = l.relayHit && l.relayHit.ask != null ? l.relayHit.ask : obRelay.getAsk(l.lineId);
       if (_rAsk > 0 && _rAsk < 0.99) {
@@ -3135,11 +3164,36 @@ function priceParlay(legs, opts = {}) {
         l.obAsk = { q, rule: 'ob_relay_ask', raw }; l.bookPriceOverride = q; obAskLegs++;
         continue;
       }
-      const vigged = applyOddsVig(l.fairProb, l.lineInfo.sport, l.lineInfo.marketType, l.vigBump || 0);
-      const a = obParity.legAsk({ li: l.lineInfo, f: l.fairProb, raw, vigged });
-      if (a) { l.obAsk = { q: a.q, rule: a.rule, raw }; l.bookPriceOverride = a.q; obAskLegs++; }
+      const vigged = l.bookPriceOverride != null ? l.bookPriceOverride
+        : applyOddsVig(l.fairProb, li.sport, li.marketType, l.vigBump || 0);
+      const a = obParity.legAsk({ li, f: l.fairProb, raw, pin, vigged });
+      if (a && a.decline) {
+        priceParlay._lastFailure = {
+          reason: a.decline,
+          detail: `${li.playerName || li.teamName || '?'} ${li.marketType || ''}: ${a.detail || a.decline}`,
+          blockerLeg: { team: li.playerName || li.teamName, market: li.marketType, sport: li.sport },
+        };
+        return null;
+      }
+      if (a) { l.obAsk = { q: a.q, rule: a.rule, raw, fallback: !!a.fallback }; l.bookPriceOverride = a.q; obAskLegs++; }
     }
   }
+  // ORDER-BOOK-PRICED PARLAY (2026-12-03, operator: "align our quoting of PX RFQs
+  // lines to make the prices and methodologies we use identical to those for the
+  // PX order book" → "Do whichever you recommend"). When EVERY leg carries the
+  // order book's own price for that single bet (an ask from the order book's
+  // rule or its relayed resting price — not RFQ's per-leg vig standing in for
+  // one), the parlay offer is the product of those prices with ONE floor: the
+  // measured calibrated break-even + obCalibMarginPct (the calibration floor
+  // below). None of the parlay-level A/B layers apply (selection factors,
+  // ceilings, widens, trims, prop book cap, book-match, segment narrow) — the
+  // order book has no equivalent and each would either charge a second margin
+  // on the order book's price or undercut it. Same-game parlays never get here
+  // (the order book has no SGPs).
+  const _obPriced = !opts.fairOnly && config.pricing.obParlayProductEnabled !== false
+    && !isSGPParlay && pricedLegs.length >= 2 && pricedLegs.length === legs.length
+    && obAskLegs === pricedLegs.length
+    && pricedLegs.every(l => l.obAsk && !l.obAsk.fallback);
   const overrideLegs = pricedLegs.filter(l => l.bookPriceOverride != null);
   const vigLegs = pricedLegs.filter(l => l.bookPriceOverride == null);
   const overrideProduct = overrideLegs.reduce((p, l) => p * l.bookPriceOverride, 1);
@@ -3860,7 +3914,7 @@ function priceParlay(legs, opts = {}) {
       && pricedLegs[0].lineInfo.pxEventId != null
       && String(pricedLegs[0].lineInfo.pxEventId) !== String(pricedLegs[1].lineInfo.pxEventId);
     const _pct = config.pricing.hrPairTrimPercent || 0;
-    if (_isHrPair && opts.parlayId && _pct > 0) {
+    if (_isHrPair && opts.parlayId && _pct > 0 && !_obPriced) {
       let inArm = _pct >= 100;
       if (!inArm) {
         const h = crypto.createHash('md5').update('hr:' + String(opts.parlayId)).digest();
@@ -3905,7 +3959,7 @@ function priceParlay(legs, opts = {}) {
       && pricedLegs[0].lineInfo.pxEventId != null
       && String(pricedLegs[0].lineInfo.pxEventId) !== String(pricedLegs[1].lineInfo.pxEventId);
     const _pct = config.pricing.mlPairTrimPercent || 0;
-    if (_isMlPair && opts.parlayId && _pct > 0) {
+    if (_isMlPair && opts.parlayId && _pct > 0 && !_obPriced) {
       let inArm = _pct >= 100;
       if (!inArm) {
         const h = crypto.createHash('md5').update('ml:' + String(opts.parlayId)).digest();
@@ -3981,7 +4035,7 @@ function priceParlay(legs, opts = {}) {
       if (target > off) { ratio *= target / off; bound++; }
     }
     const _pct = config.pricing.propBookCapPercent || 0;
-    if (legsWithBook > 0 && opts.parlayId && _pct > 0) {
+    if (legsWithBook > 0 && opts.parlayId && _pct > 0 && !_obPriced) {
       let inArm = _pct >= 100;
       if (!inArm) {
         const h = crypto.createHash('md5').update('pbc:' + String(opts.parlayId)).digest();
@@ -4079,7 +4133,7 @@ function priceParlay(legs, opts = {}) {
     const lo = config.pricing.twoLegFactorMinFair ?? 0.30, hi = config.pricing.twoLegFactorMaxFair ?? 0.50;
     if (_sgpFloor.arm === 'floor' && _pct > 0 && pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi) {
       _2lf.skip = 'sgp_floor';
-    } else if (_pct > 0 && opts.parlayId && !opts.fairOnly && pricedLegs.length === 2
+    } else if (_pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced && pricedLegs.length === 2
         && fairParlayProb >= lo && fairParlayProb < hi) {
       let inArm = _pct >= 100;
       if (!inArm) {
@@ -4117,7 +4171,7 @@ function priceParlay(legs, opts = {}) {
     const _pct = config.pricing.crossGameFactorPercent || 0;
     const minFair = config.pricing.crossGameFactorMinFair ?? 0.20;
     const excl = config.pricing.crossGameFactorExcludeSports || [];
-    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && _2lf.arm == null
+    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && _2lf.arm == null && !_obPriced
       && pricedLegs.length >= 2 && !isSGPParlay && fairParlayProb >= minFair
       && pricedLegs.every(l => l.lineInfo && !_isPropLikeLeg(l.lineInfo)
         && !excl.includes(l.lineInfo.sport));
@@ -4144,7 +4198,7 @@ function priceParlay(legs, opts = {}) {
   {
     const _pct = config.pricing.footballCeilingPercent || 0;
     const _sport = pricedLegs.length ? (pricedLegs[0].lineInfo && pricedLegs[0].lineInfo.sport) : null;
-    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly
+    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced
       && pricedLegs.length >= 3 && !isSGPParlay
       && (_sport === 'americanfootball_nfl' || _sport === 'americanfootball_ncaaf')
       && pricedLegs.every(l => l.lineInfo && l.lineInfo.sport === _sport && !l.lineInfo.playerName && !/^player_/.test(String(l.lineInfo.marketType || '')));
@@ -4198,7 +4252,7 @@ function priceParlay(legs, opts = {}) {
   {
     const _pct = config.pricing.nbaCeilingPercent || 0;
     const _minLegs = Math.max(3, config.pricing.nbaCeilingMinLegs ?? 4);
-    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly
+    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced
       && pricedLegs.length >= _minLegs && !isSGPParlay
       && pricedLegs.every(l => l.lineInfo && l.lineInfo.sport === 'basketball_nba' && !l.lineInfo.playerName && !/^player_/.test(String(l.lineInfo.marketType || '')));
     if (_inScope) {
@@ -4263,7 +4317,7 @@ function priceParlay(legs, opts = {}) {
       : null;
     const _pct = config.pricing.cfbWidenPercent || 0;
     // Never widen a quote the football ceiling just narrowed (opposite experiments).
-    if (_scope && opts.parlayId && _pct > 0 && !_fbCeil.applied) {
+    if (_scope && opts.parlayId && _pct > 0 && !_fbCeil.applied && !_obPriced) {
       let inArm = _pct >= 100;
       if (!inArm) {
         const h = crypto.createHash('md5').update('cfbw:' + String(opts.parlayId)).digest();
@@ -4303,7 +4357,7 @@ function priceParlay(legs, opts = {}) {
   {
     const lo = config.pricing.twoLegWidenMinFair != null ? config.pricing.twoLegWidenMinFair : 0.30;
     const hi = config.pricing.twoLegWidenMaxFair != null ? config.pricing.twoLegWidenMaxFair : 0.50;
-    const inScope = pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi && !_cfbWiden.applied && !_2lf.applied && !_xgf.applied;
+    const inScope = pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi && !_cfbWiden.applied && !_2lf.applied && !_xgf.applied && !_obPriced;
     const _pct = config.pricing.twoLegWidenPercent || 0;
     if (inScope && opts.parlayId && _pct > 0) {
       let inArm = _pct >= 100;
@@ -4406,7 +4460,11 @@ function priceParlay(legs, opts = {}) {
     try {
       const raw = _xgf.applied && _xgf.preFair > 0 ? _xgf.preFair : _2lf.applied && _2lf.preFair > 0 ? _2lf.preFair : fairParlayProb;
       const _fc = require('./fair-calibration');
-      const cCtl = _fc.forQuote(pricedLegs, raw);
+      // Order-book-priced parlay: the floor is the calibrated break-even plus
+      // obCalibMarginPct (default 1%) at every leg count — the order book's leg
+      // prices multiplied set the price wherever they clear it.
+      const _obMargin = _obPriced ? (Number.isFinite(Number(config.pricing.obCalibMarginPct)) ? Number(config.pricing.obCalibMarginPct) : 1) : null;
+      const cCtl = _fc.forQuote(pricedLegs, raw, _obMargin != null ? { marginPct: _obMargin } : {});
       const c = _sgpFloor.arm === 'floor' ? (_fc.forQuote(pricedLegs, raw, { sgpFloor: true }) || cCtl) : cCtl;
       if (_sgpFloor.arm && cCtl) {
         // Control price at this step: the 2-leg factor the arm skipped, then the
@@ -4422,15 +4480,8 @@ function priceParlay(legs, opts = {}) {
         _calib = { key: c.key, mult: Math.round(c.mult * 10000) / 10000, rawMult: Math.round(c.rawMult * 10000) / 10000,
           rawFair: Math.round(raw * 1e6) / 1e6, calFair: Math.round(c.calFair * 1e6) / 1e6, minMarginPct: c.minMarginPct,
           applied: false, preProb: null };
-        // ORDER-BOOK PARITY (2026-11-11, operator decision): on a 3+ leg parlay
-        // priced entirely at the order book's per-leg asks the calibration stays
-        // for honest EV (meta.evFair at confirm) but no longer sets a margin
-        // floor — the per-leg order-book margins already compound (NBA 4% EV per
-        // leg ~1.125x fair at 3 legs) past the bettors' measured ~1.075x.
-        const _obNoFloor = obAskLegs > 0 && obAskLegs === pricedLegs.length
-          && pricedLegs.length > (config.pricing.obCalibFloorMaxLegs != null ? config.pricing.obCalibFloorMaxLegs : 2);
-        if (_obNoFloor) _calib.skipped = 'ob_parity';
-        if (!_obNoFloor && c.floorProb > offeredImpliedProb) {
+        if (_obPriced) _calib.obPriced = true;
+        if (c.floorProb > offeredImpliedProb) {
           _calib.applied = true;
           _calib.preProb = Math.round(offeredImpliedProb * 1e5) / 1e5;
           log.debug('Pricing', `Calibration floor[${c.key} x${c.mult.toFixed(3)}]: ${(offeredImpliedProb * 100).toFixed(3)}% -> ${(c.floorProb * 100).toFixed(3)}%`);
@@ -4469,7 +4520,7 @@ function priceParlay(legs, opts = {}) {
   {
     const _three = pricedLegs.length >= 3;
     const _pct = (_three ? config.pricing.xgBookMatchPercent : config.pricing.twoLegBookMatchPercent) || 0;
-    if (_pct > 0 && opts.parlayId && !opts.fairOnly && !isSGPParlay && pricedLegs.length >= 2 && pricedLegs.length === legs.length) {
+    if (_pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced && !isSGPParlay && pricedLegs.length >= 2 && pricedLegs.length === legs.length) {
       const bookProb = (oddsField, dnbField) => {
         let p = 1;
         for (const l of pricedLegs) {
@@ -4548,7 +4599,7 @@ function priceParlay(legs, opts = {}) {
   {
     const _pct = config.pricing.segNarrowPercent || 0;
     const _scopes = config.pricing.segNarrowScopes || [];
-    if (_pct > 0 && opts.parlayId && !opts.fairOnly && pricedLegs.length >= 2 && pricedLegs.length === legs.length) {
+    if (_pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced && pricedLegs.length >= 2 && pricedLegs.length === legs.length) {
       const _sp = l => (l.lineInfo && l.lineInfo.sport) || '';
       const _isGame = l => !!l.lineInfo && !l.lineInfo.playerName
         && !(typeof l.lineInfo.marketType === 'string' && /^player_/.test(l.lineInfo.marketType));
@@ -5215,6 +5266,7 @@ function priceParlay(legs, opts = {}) {
       pinMatchTarget: pinMatchTarget != null ? Math.round(pinMatchTarget * 100000) / 100000 : null,
       offeredImpliedProb: Math.round(cappedProb * 100000) / 100000,
       obAskLegs,
+      obPriced: _obPriced,
       // HR-pair margin-trim A/B. hrTrimArm is null when the parlay is out of
       // scope or the experiment is dark, 'control'/'trim' when in scope.
       // hrTrimPreProb is the UNtrimmed offered prob, so the trim arm's
