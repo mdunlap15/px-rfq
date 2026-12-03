@@ -3384,6 +3384,87 @@ function americanToProb(odds) {
 }
 
 // ---------------------------------------------------------------------------
+// UNFILLED-QUOTE RETENTION (2026-12-03)
+// ---------------------------------------------------------------------------
+// Every quote we submit is stored in `orders` as status 'quoted' and, until
+// this, was never removed: 132K accumulated in the 56h after the 12/1 restart
+// (~2,400/h). Several per-RFQ paths walk the whole map — buildOpenLegRiskMap
+// (per exposure check), _rebuildStackIndex (every 2s), getStats (every
+// network fill) — so CPU grew linearly with uptime: loop-lag max ~1s at 24h,
+// 3-4s at 36h, saturated (busy 99.8%, p50 2-7s) at 56h on 12/3, when /status
+// timed out (dashboard "Disconnected"), DB writes timed out and tripped the
+// breaker. The nightly 1am push used to restart the trader before it got there.
+//
+// An unfilled quote is dead 60s after submit (offerValidSeconds), and a network
+// fill of a parlay we quoted arrives within 1.9 min of our quote (max over 491
+// on 12/2, p99 38s) — that lookup (recordMatchedParlay's weQuoted) is the last
+// reader that needs the quote. So unfilled quotes older than
+// QUOTE_MEMORY_MAX_AGE_MIN (default 60; 0 = keep forever) are dropped from
+// memory. The DB row is untouched (quotes are sampled to parlay_orders anyway).
+// Never evicted: anything not 'quoted', anything with an orderUuid or
+// confirmedAt, and meta.hydratedQuote rows (the bounded display history loaded
+// at boot for the All Quotes table, QUOTE_HISTORY_CAP).
+function _quoteMemoryMaxAgeMs() {
+  const raw = process.env.QUOTE_MEMORY_MAX_AGE_MIN;
+  const v = (raw != null && raw !== '') ? Number(raw) : 60;
+  if (!Number.isFinite(v) || v < 0) return 60 * 60 * 1000;
+  return v * 60 * 1000;
+}
+
+function evictStaleQuotes(nowMs = Date.now()) {
+  const maxAgeMs = _quoteMemoryMaxAgeMs();
+  if (!(maxAgeMs > 0)) return 0;
+  const cutoff = nowMs - maxAgeMs;
+  let evicted = 0;
+  for (const parlayId in orders) {
+    const o = orders[parlayId];
+    if (!o || o.status !== 'quoted') continue;
+    if (o.orderUuid || o.confirmedAt) continue;
+    if (o.meta && o.meta.hydratedQuote) continue;
+    const t = Date.parse(o.quotedAt);
+    if (!Number.isFinite(t) || t >= cutoff) continue;
+    delete orders[parlayId];
+    evicted++;
+  }
+  if (evicted > 0) {
+    _stackIndex = null; // drop the cached stacking index so it rebuilds without them
+    _quoteEvictStats.total += evicted;
+  }
+  _quoteEvictStats.lastAt = new Date(nowMs).toISOString();
+  _quoteEvictStats.lastEvicted = evicted;
+  return evicted;
+}
+
+const _quoteEvictStats = { total: 0, lastAt: null, lastEvicted: 0, startedAt: null };
+let _quoteEvictTimer = null;
+
+function startQuoteEviction() {
+  if (_quoteEvictTimer) return;
+  const sec = Number(process.env.QUOTE_MEMORY_SWEEP_SEC) > 0 ? Number(process.env.QUOTE_MEMORY_SWEEP_SEC) : 60;
+  _quoteEvictStats.startedAt = new Date().toISOString();
+  _quoteEvictTimer = setInterval(() => {
+    try {
+      const n = evictStaleQuotes();
+      if (n > 0) log.info('Orders', `Evicted ${n} unfilled quote(s) older than ${Math.round(_quoteMemoryMaxAgeMs() / 60000)}m from memory (${Object.keys(orders).length} orders held)`);
+    } catch (err) {
+      log.warn('Orders', `quote eviction failed: ${err.message}`);
+    }
+  }, sec * 1000);
+  if (_quoteEvictTimer.unref) _quoteEvictTimer.unref();
+}
+
+function getQuoteEvictionStats() {
+  return { ..._quoteEvictStats, maxAgeMin: Math.round(_quoteMemoryMaxAgeMs() / 60000), running: !!_quoteEvictTimer };
+}
+
+// Cheap size read for hot log lines (getStats walks the whole map twice).
+function getOrderCount() {
+  let n = 0;
+  for (const _k in orders) n++; // eslint-disable-line no-unused-vars
+  return n;
+}
+
+// ---------------------------------------------------------------------------
 // LOOKUPS
 // ---------------------------------------------------------------------------
 
@@ -8684,6 +8765,10 @@ module.exports = {
   deleteUnknownSettledOrders,
   deleteOrdersByParlayIds,
   findByParlayId,
+  evictStaleQuotes,
+  startQuoteEviction,
+  getQuoteEvictionStats,
+  getOrderCount,
   getOpenConfirmedOrders,
   getEvLiveCandidates,
   getConfirmedOrdersSince,

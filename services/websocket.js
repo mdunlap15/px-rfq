@@ -2626,7 +2626,7 @@ function handleOrderMatched(data) {
     + `stake=$${matchedStake}, legs=${legs.length}, `
     + `outcome=${entry.outcome}, hadQuote=${!!hadQuote}, `
     + `ourStatusPreEvent=${ourStatusAtEvent ?? 'n/a'}, `
-    + `totalOrders=${orderTracker.getStats().totalOrders}`);
+    + `totalOrders=${orderTracker.getOrderCount()}`);
 }
 
 /**

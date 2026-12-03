@@ -159,6 +159,13 @@ async function startup() {
     } catch (err) {
       log.warn('Startup', `    ⚠ persistent rollup refresher init failed: ${err.message}`);
     }
+    // Drop unfilled quotes from memory once they are QUOTE_MEMORY_MAX_AGE_MIN
+    // old (2026-12-03: 132K held after 56h pegged the CPU — see order-tracker).
+    try {
+      orderTracker.startQuoteEviction();
+    } catch (err) {
+      log.warn('Startup', `    ⚠ quote eviction init failed: ${err.message}`);
+    }
     if (authOk) {
       try {
         const result = await orderTracker.fullPxReconcile(px);
@@ -1355,7 +1362,7 @@ function startStatusServer() {
       },
       odds: oddsFeed.getCacheStatus(),
       toaStaleServe: oddsFeed.getToaStaleServeStats(),
-      orders: { ...orderTracker.getStats(), dbPnL: cachedDbPnL },
+      orders: { ...orderTracker.getStats(), dbPnL: cachedDbPnL, quoteEviction: orderTracker.getQuoteEvictionStats() },
       exposure: {
         maxPerTeam: config.pricing.maxExposurePerTeam,
         maxPerGame: config.pricing.maxExposurePerGame,
