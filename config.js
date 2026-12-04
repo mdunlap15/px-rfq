@@ -1094,7 +1094,9 @@ const config = {
     // Order-book-priced parlay (every leg at the order book's price): offer = product of the leg prices,
     // floored at calibrated break-even + this % (2026-12-03). Replaces OB_CALIB_FLOOR_MAX_LEGS.
     obParlayProductEnabled: process.env.OB_PARLAY_PRODUCT_ENABLED !== 'false',
-    obCalibMarginPct: (() => { const v = parseFloat(process.env.OB_CALIB_MARGIN_PCT); return Number.isFinite(v) && v >= 0 ? Math.min(20, v) : 1; })(),
+    obCalibMarginPct: (() => { const v = parseFloat(process.env.OB_CALIB_MARGIN_PCT); return Number.isFinite(v) && v >= 0 ? Math.min(20, v) : 2; })(),
+    // Hard EV floor (pricer.js, 2026-12-04): last price step; offered >= calibrated break-even + margin at every stake size.
+    calibHardFloorEnabled: process.env.CALIB_HARD_FLOOR !== 'false',
     twoLegBookMatchMinEdgePct: (() => { const v = parseFloat(process.env.TWO_LEG_BOOK_MATCH_MIN_EDGE_PCT); return Number.isFinite(v) && v >= 0 ? Math.min(20, v) : 1; })(),
     twoLegWidenPercent: (() => { const v = parseFloat(process.env.TWO_LEG_WIDEN_PERCENT); return Number.isFinite(v) && v >= 0 ? Math.min(100, v) : 0; })(),
     twoLegWidenRelPct: (() => { const v = parseFloat(process.env.TWO_LEG_WIDEN_REL_PCT); return Number.isFinite(v) && v > 0 ? Math.min(20, v) : 7; })(),

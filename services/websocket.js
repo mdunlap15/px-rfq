@@ -2091,6 +2091,10 @@ async function handleConfirm(data) {
       ((originalOrder.meta && originalOrder.meta.xteamPairs > 0) && _exp.has('prop_prop_xteam'))
     );
     if (isExperimentalCombo) confirmCaps.push(config.pricing.maxRiskSgpExperimental || 15);
+    // Hard EV floor size cap (pricer.js, 2026-12-04): the quote's price clears the
+    // EV margin only below this stake size, so a larger fill would book below it.
+    const _hardCap = originalOrder.meta && originalOrder.meta.calibHard && Number(originalOrder.meta.calibHard.cap);
+    if (Number.isFinite(_hardCap) && _hardCap > 0) confirmCaps.push(_hardCap);
     // Creator size tier (services/creator-tier.js). The blocklist step above
     // resolved the creator into meta when PX omitted it on the RFQ; still
     // unknown here = sized as new (fail closed).

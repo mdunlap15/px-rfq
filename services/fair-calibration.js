@@ -211,6 +211,34 @@ function forEv(legs, rawFair, stake) {
   return { mult: m, key, evFair: Math.min(0.99, rawFair * m) };
 }
 
+/**
+ * Per-stake-size floors (2026-12-04, operator: EV fill target 2%, "there should
+ * never be parlay types where we know the EV % will likely be less than 0").
+ * EV fill is graded at confirm with the SIZE-specific multiplier (forEv), which
+ * the quote cannot know, so a quote floored on the size-less segment could fill
+ * below its margin — or below zero — at a stake whose bucket grades worse
+ * (66 of 243 fills 11/17-12/4 had an EV multiplier above the quote's, up to +12%).
+ * Returns one entry per bucket, ascending: { bucket, lo, stake, mult, evFair,
+ * floorProb = evFair x (1 + marginPct/100) } — exactly the evFair forEv stamps.
+ */
+const SIZE_BUCKETS = [
+  { bucket: '<200', lo: 0, stake: 100 },
+  { bucket: '200-500', lo: 200, stake: 300 },
+  { bucket: '500-1000', lo: 500, stake: 700 },
+  { bucket: '1000+', lo: 1000, stake: 1500 },
+];
+function sizeFloors(legs, rawFair, marginPct) {
+  const m = Number.isFinite(Number(marginPct)) && Number(marginPct) >= 0 ? Number(marginPct) : 0;
+  const out = [];
+  for (const b of SIZE_BUCKETS) {
+    const e = forEv(legs, rawFair, b.stake);
+    if (!e) return null;
+    out.push({ bucket: b.bucket, lo: b.lo, stake: b.stake, mult: e.mult, evFair: e.evFair,
+      floorProb: Math.min(0.99, e.evFair * (1 + m / 100)) });
+  }
+  return out;
+}
+
 /** Raw (pre-factor) fair of an order, for callers outside this module. */
 function rawFairOf(o) { return _rawFair(o); }
 
@@ -231,4 +259,4 @@ function summary() {
 
 function __setCellsForTest(cells) { _cells = cells; _builtAt = 'test'; }
 
-module.exports = { segmentPath, sportGroup, buildCells, refresh, multiplierFor, forQuote, forEv, rawFairOf, summary, __setCellsForTest };
+module.exports = { segmentPath, sportGroup, buildCells, refresh, multiplierFor, forQuote, forEv, sizeFloors, SIZE_BUCKETS, rawFairOf, summary, __setCellsForTest };

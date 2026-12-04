@@ -4456,9 +4456,11 @@ function priceParlay(legs, opts = {}) {
   // confirm drift checks key on it). Last price step before the edge gate.
   // -------------------------------------------------------------------
   let _calib = null;
+  let _calibRaw = null, _calibMarginPct = null;
   if (!opts.fairOnly && fairParlayProb > 0) {
     try {
       const raw = _xgf.applied && _xgf.preFair > 0 ? _xgf.preFair : _2lf.applied && _2lf.preFair > 0 ? _2lf.preFair : fairParlayProb;
+      _calibRaw = raw;
       const _fc = require('./fair-calibration');
       // Order-book-priced parlay: the floor is the calibrated break-even plus
       // obCalibMarginPct (default 1%) at every leg count — the order book's leg
@@ -4476,6 +4478,7 @@ function priceParlay(legs, opts = {}) {
         _sgpFloor.mult = Math.round(c.mult * 10000) / 10000;
         _sgpFloor.applied = _sgpFloor.arm === 'floor' && arm < ctl - 1e-9;
       }
+      if (cCtl) _calibMarginPct = cCtl.minMarginPct;
       if (c) {
         _calib = { key: c.key, mult: Math.round(c.mult * 10000) / 10000, rawMult: Math.round(c.rawMult * 10000) / 10000,
           rawFair: Math.round(raw * 1e6) / 1e6, calFair: Math.round(c.calFair * 1e6) / 1e6, minMarginPct: c.minMarginPct,
@@ -4654,6 +4657,40 @@ function priceParlay(legs, opts = {}) {
     }
   }
 
+  // -------------------------------------------------------------------
+  // HARD EV FLOOR (2026-12-04) — operator: lift EV fill from ~1% to 2% and
+  // "there should never be parlay types where we know the EV % will likely be
+  // less than 0". Runs LAST among price steps, so no A/B arm (segment narrow,
+  // SGP floor arm, book match) or later layer can quote under the calibrated
+  // break-even + margin any more. And it is SIZE-aware: EV fill is graded with
+  // the stake-size multiplier (fair-calibration.forEv), which the quote-time
+  // floor never saw — 17 fills 11/17-12/4 read negative EV for that alone.
+  //   offered >= max(size-less floor, smallest-size floor)
+  //   max risk < the first size bucket whose floor the price does not clear
+  // Margin = the control floor's own (obCalibMarginPct on order-book-priced
+  // parlays, calibMinMarginPct otherwise). calibHardFloorEnabled=false = off.
+  // -------------------------------------------------------------------
+  let _calibHard = null;
+  if (!opts.fairOnly && _calibRaw > 0 && _calibMarginPct != null && config.pricing.calibHardFloorEnabled !== false) {
+    try {
+      const _fc = require('./fair-calibration');
+      const q0 = _fc.forQuote(pricedLegs, _calibRaw, { marginPct: _calibMarginPct });
+      const sizes = _fc.sizeFloors(pricedLegs, _calibRaw, _calibMarginPct);
+      if (q0 && sizes && sizes.length) {
+        const base = Math.max(q0.floorProb, sizes[0].floorProb);
+        _calibHard = { marginPct: _calibMarginPct, floorProb: Math.round(base * 1e6) / 1e6, raisedFrom: null, cap: null, capBucket: null,
+          sizes: sizes.map(s => ({ b: s.bucket, mult: Math.round(s.mult * 10000) / 10000, floor: Math.round(s.floorProb * 1e6) / 1e6 })) };
+        if (offeredImpliedProb < base - 1e-12) {
+          _calibHard.raisedFrom = Math.round(offeredImpliedProb * 1e6) / 1e6;
+          offeredImpliedProb = base;
+        }
+        for (const s of sizes.slice(1)) {
+          if (s.floorProb > offeredImpliedProb + 1e-9) { _calibHard.cap = Math.round((s.lo - 0.01) * 100) / 100; _calibHard.capBucket = s.bucket; break; }
+        }
+      }
+    } catch (e) { log.warn('Pricing', `hard EV floor skipped: ${e.message}`); }
+  }
+
   const minTheoEdgePct = config.pricing.minTheoEdgePct || 0;
   if (minTheoEdgePct > 0 && fairParlayProb > 0) {
     // A narrow-arm or book-match quote is priced off the RAW fair; a selection
@@ -4822,6 +4859,9 @@ function priceParlay(legs, opts = {}) {
   // a football leg whose order-book side is past +300 (bettor side >= 75%) → $500.
   const obTicketCaps = obParity.ticketCaps(pricedLegs);
   for (const c of obTicketCaps) candidateCaps.push(c.cap);
+  // Hard EV floor size cap: no stake whose size bucket grades below the margin.
+  // Not on the confirm reprice (it reads only the fair and must never fail closed on a cap).
+  if (_calibHard && _calibHard.cap > 0 && !opts.skipTemplateRamp) candidateCaps.push(_calibHard.cap);
   const maxRisk = Math.min(...candidateCaps);
 
   const americanOdds = decimalToAmerican(decimalOdds);
@@ -5292,6 +5332,7 @@ function priceParlay(legs, opts = {}) {
       twoLegFactorPreProb: _2lf.preProb != null ? Math.round(_2lf.preProb * 1e5) / 1e5 : null,
       // Cross-game selection factor A/B: null out of scope / dark; 'control' | 'factor'.
       calib: _calib,
+      calibHard: _calibHard,
       xgFactorArm: _xgf.arm,
       xgFactorApplied: _xgf.applied,
       xgFactorMult: _xgf.mult,

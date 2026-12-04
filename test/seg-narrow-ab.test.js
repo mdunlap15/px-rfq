@@ -53,7 +53,7 @@ function stub(extra = {}) {
   // (54.5%, 4.5pp over our fair): past the 4pp consensus guard.
   const book = (sport, home) => String(home).startsWith('FLIP') ? -120 : -110;
   oddsFeed.getPinnacleOdds = book; oddsFeed.getFanDuelOdds = book; oddsFeed.getDraftKingsOdds = book;
-  Object.assign(config.pricing, { maxRiskPerParlay: 3000, maxRiskPerParlayWithProp: 3000, maxOdds: 50000, obRelayEnabled: false, freshGateEnabled: false,
+  Object.assign(config.pricing, { calibHardFloorEnabled: false, maxRiskPerParlay: 3000, maxRiskPerParlayWithProp: 3000, maxOdds: 50000, obRelayEnabled: false, freshGateEnabled: false,
     cfbWidenPercent: 0, twoLegWidenPercent: 0, propBookCapPercent: 0, nbaPropEarlyGatePercent: 0, nhlPropEarlyGatePercent: 0, legDriftCorrectionPercent: 0,
     footballCeilingPercent: 0, nbaCeilingPercent: 0, twoLegFactorPercent: 0, crossGameFactorPercent: 0, crossGameWidenPercent: 0,
     twoLegBookMatchPercent: 0, xgBookMatchPercent: 0, mlPairTrimPercent: 0, minTheoEdgePct: 0,
