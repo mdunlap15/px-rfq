@@ -876,6 +876,30 @@ function isValidFullGameLine(sport, marketType, line) {
   return true;
 }
 
+// Full-game market NAMES by PX market.type — the seed's name allowlist (a
+// substring match), shared with the on-demand resolver so both entry points
+// agree on what a game market is called.
+const FULL_GAME_MARKET_NAMES = {
+  moneyline: ['Moneyline', 'Moneyline (2 Way)', 'Moneyline (2-Way)', 'Moneyline (Regulation)', 'Draw No Bet'],
+  spread: ['Spread', 'Run Line', 'Puck Line', 'Spread (Regular Time)', 'Game Spread', 'Point Spread'],
+  total: ['Total', 'Total Points', 'Points', 'Total Runs', 'Total Goals', 'Total Goals (Regular Time)', 'Total Rounds', 'Rounds'],
+  team_total: ['Team Total', 'Team Total Points', 'Team Total Runs', 'Team Total Goals', 'Home Total', 'Away Total'],
+};
+
+// True when a PX market of this type is NAMED like a full-game market (the
+// seed's rule). 2026-12-03: PX's "Patrick Mahomes Longest Pass" (type 'total',
+// O/U 35.5) resolved on demand as the GAME total Under 35.5 — no keyword in the
+// on-demand prop list matched, 35.5 is inside the NFL total bounds, and the
+// football main-only gate was off at runtime — and priced off the alt-total
+// ladder at 27.6% vs the prop's ~49% (two fills). A type with no allowlist
+// entry is not judged here.
+function isFullGameMarketName(marketType, name) {
+  const allowed = FULL_GAME_MARKET_NAMES[marketType];
+  if (!allowed) return true;
+  const n = String(name || '').toLowerCase();
+  return allowed.some(a => n.includes(a.toLowerCase()));
+}
+
 // ---------------------------------------------------------------------------
 // TEAM NAME MATCHING
 // ---------------------------------------------------------------------------
@@ -3208,12 +3232,7 @@ async function seedAllLines(gen) {
     // intervening words (e.g. "Total Pitching Strikeouts Milestones").
     const excludePatterns = /first quarter|1st quarter|second half|2nd half|2nd quarter|3rd quarter|4th quarter|1st period|2nd period|3rd period|1st inning|2nd inning|3rd inning|overtime|player|milestones|strikeouts?|pitching|batting|hits|doubles\b|triples?|errors|walks|stolen bases?|rbis?|home runs?\b|outs recorded|innings pitched|at bats?|put outs?|fouls|cards|bookings|yellow cards?|red cards?|offsides?|crosses|clearances|throw.?ins?|tackles|shots|total earned|total block|total point[^s]|total rebound|total assist|total steal|total made|total rush|total recei|total passing|1st set|first set|2nd set|second set|set winner|set spread|set total|set moneyline|to win at least|to win without|to win in straight|to win first set|to win the first set|winning margin|will there be a tiebreak|set betting|correct score|race to \d/i;
 
-    const fullGameNames = {
-      moneyline: ['Moneyline', 'Moneyline (2 Way)', 'Moneyline (2-Way)', 'Moneyline (Regulation)', 'Draw No Bet'],
-      spread: ['Spread', 'Run Line', 'Puck Line', 'Spread (Regular Time)', 'Game Spread', 'Point Spread'],
-      total: ['Total', 'Total Points', 'Points', 'Total Runs', 'Total Goals', 'Total Goals (Regular Time)', 'Total Rounds', 'Rounds'],
-      team_total: ['Team Total', 'Team Total Points', 'Team Total Runs', 'Team Total Goals', 'Home Total', 'Away Total'],
-    };
+    const fullGameNames = FULL_GAME_MARKET_NAMES;
 
     // F5 markets (PX uses market.type === 'moneyline'/'spread'/'total' but
     // distinguishes via market.name). Allow these through the filter.
@@ -4872,7 +4891,9 @@ async function resolveUnknownLine(rfqLeg) {
       // PX tags with a supported type like "total" or "spread". These MUST
       // NOT be treated as full-game markets. Pattern matches common prop
       // keywords that appear alongside player names.
-      const playerPropNamePat = /\b(?:made|attempted|assists|rebounds|steals|blocks|turnovers|points|passing|rushing|receiving|tackles|sacks|completions|interceptions|touchdowns|yards|shots|saves|hits|runs|rbis?|strikeouts|walks|home runs|goals|pim|faceoffs?|aces|double faults|games won|milestones|pitching|batting|earned|fantasy|doubles?|triples?|errors|stolen bases?|outs recorded|innings pitched|at bats?|put outs?|fouls|cards|bookings|offsides?|crosses|clearances|throw.?ins?)\b/i;
+      // longest / receptions / attempts added 2026-12-03 ("<Player> Longest
+      // Pass" resolved as a game total — see isFullGameMarketName).
+      const playerPropNamePat = /\b(?:longest|receptions?|attempts|made|attempted|assists|rebounds|steals|blocks|turnovers|points|passing|rushing|receiving|tackles|sacks|completions|interceptions|touchdowns|yards|shots|saves|hits|runs|rbis?|strikeouts|walks|home runs|goals|pim|faceoffs?|aces|double faults|games won|milestones|pitching|batting|earned|fantasy|doubles?|triples?|errors|stolen bases?|outs recorded|innings pitched|at bats?|put outs?|fouls|cards|bookings|offsides?|crosses|clearances|throw.?ins?)\b/i;
       for (const market of markets || []) {
         if (!SUPPORTED_TYPES.includes(market.type)) continue;
 
@@ -5380,6 +5401,23 @@ async function resolveUnknownLine(rfqLeg) {
         const isSeriesSpreadMarket = seriesSpreadNamePat.test(mName);
         const isSeriesTotalMarket  = !isSeriesSpreadMarket && seriesTotalNamePat.test(mName);
         const isSeriesMarket = isSeriesWinnerMarket || isSeriesSpreadMarket || isSeriesTotalMarket;
+        // A spread/total market must be NAMED like a game market (the seed's
+        // rule) before any of its lines can register as a game line. Anything
+        // else holding this lineId is a market we don't know: claim and decline,
+        // so neither this loop nor the virtual fallback calls it a game total.
+        if ((market.type === 'total' || market.type === 'spread')
+            && !isF5Market && !h1NamePat.test(mName) && !isSeriesMarket
+            && sportKey !== 'golf_matchups'
+            && !isFullGameMarketName(market.type, mName)
+            && parsed.some(s => s.lineId === lineId)) {
+          log.info('Lines', `Declined non-game market on demand: ${market.type} / "${mName}" (${event.name})`);
+          _recordResolveFailure(lineId, {
+            lineId, reason: 'non_game_market_name',
+            marketType: market.type, marketName: mName,
+            sport: sportKey, eventName: event.name,
+          });
+          return null;
+        }
         for (const sel of parsed) {
           if (sel.lineId !== lineId) continue;
           // Retag series selections so the pricer routes them to DK.
@@ -6219,6 +6257,7 @@ module.exports = {
   getSeedSwapBreakerFires: () => _seedSwapBreakerFires_count,
   lookupLineAsync,
   __debugGetLineIndex,
+  isFullGameMarketName,
   // Exposed for tests + one-off audits of side attribution (see
   // test/home-away-side-assignment.test.js and the 2026-08-18 prod sweep).
   __debugResolveHomeAwaySide: resolveHomeAwaySide,
