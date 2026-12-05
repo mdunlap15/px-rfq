@@ -1035,6 +1035,10 @@ const config = {
     // Per-segment calibration evidence bar (fair-calibration.qualifiedSegment, 2026-12-04): a segment's
     // multiplier may go below the book-wide floor only with >= calibSegMinTickets settled tickets AND the gap in both halves.
     calibSegEnabled: process.env.CALIB_SEG_ENABLED !== 'false',
+    // Off-main spread cross-check (services/alt-spread-check.js, 2026-12-05).
+    altSpreadCheckEnabled: process.env.ALT_SPREAD_CHECK !== 'false',
+    altSpreadCheckTolPp: Number.isFinite(parseFloat(process.env.ALT_SPREAD_CHECK_TOL_PP)) ? parseFloat(process.env.ALT_SPREAD_CHECK_TOL_PP) : 0.03,
+    altSpreadCheckMaxGapPp: Number.isFinite(parseFloat(process.env.ALT_SPREAD_CHECK_MAX_GAP_PP)) ? parseFloat(process.env.ALT_SPREAD_CHECK_MAX_GAP_PP) : 0.10,
     calibSegMinTickets: (() => { const v = parseFloat(process.env.CALIB_SEG_MIN_TICKETS); return Number.isFinite(v) && v >= 50 ? v : 500; })(),
     calibSegFloorMin: (() => { const v = parseFloat(process.env.CALIB_SEG_FLOOR_MIN); return Number.isFinite(v) && v >= 0.8 ? Math.min(1.5, v) : 1.0; })(),
     creatorTierDays: (() => { const v = parseFloat(process.env.CREATOR_TIER_DAYS); return Number.isFinite(v) && v >= 7 ? v : 365; })(),

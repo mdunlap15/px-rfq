@@ -1283,6 +1283,7 @@ function startStatusServer() {
       obParity: (() => { try { return require('./services/ob-parity').status(); } catch (e) { return { error: e.message }; } })(),
       election: (() => { try { const st = require('./services/election').getStatus(); return { ...st, detail: undefined }; } catch (e) { return { error: e.message }; } })(),
       fillDrift: (() => { try { return require('./services/fill-drift').getStats(); } catch (e) { return { error: e.message }; } })(),
+      altSpreadCheck: (() => { try { return require('./services/alt-spread-check').getStats(); } catch (e) { return { error: e.message }; } })(),
       rfqWatch: (() => { try { return require('./services/rfq-watch').getStatus(); } catch (e) { return { error: e.message }; } })(),
       nearStartRefresh: (() => { try { return require('./services/near-start-refresh').getStatus(); } catch (e) { return { error: e.message }; } })(),
       gameTimeEv: (() => { try { return require('./services/gametime-ev').getStatus(); } catch (e) { return { error: e.message }; } })(),

@@ -1818,6 +1818,24 @@ function priceParlay(legs, opts = {}) {
       return null;
     }
 
+    // OFF-MAIN SPREAD CROSS-CHECK (2026-12-05, services/alt-spread-check.js).
+    // An alt spread must agree with the same side's main line and moneyline
+    // (monotonic in points; normal-margin magnitude for football/basketball).
+    // Catches a side flip: "Indiana -5.5" priced at UCLA -5.5 (10% vs 72%).
+    if ((lineInfo.oddsApiMarket === 'spreads' || lineInfo.oddsApiMarket === 'spreads_h1') && lineInfo.line != null) {
+      let _asc = null;
+      try {
+        const _ev = oddsFeed.getEventMarkets(lineInfo.oddsApiSport, lineInfo.homeTeam, lineInfo.awayTeam, lineInfo.startTime);
+        _asc = require('./alt-spread-check').check({ sport: lineInfo.oddsApiSport, market: lineInfo.oddsApiMarket,
+          selection: lineInfo.oddsApiSelection, line: Number(lineInfo.line), fair: fairProb, event: _ev, label: legLabel });
+      } catch (e) { log.warn('Pricing', `alt-spread check error for ${legLabel}: ${e.message}`); }
+      if (_asc && !_asc.ok) {
+        log.warn('Pricing', `Declined: alt spread inconsistent — ${legLabel}: ${_asc.reason}`);
+        priceParlay._lastFailure = { reason: 'alt spread inconsistent', detail: `${legLabel}: ${_asc.reason}`, blockerLeg: legDescriptor };
+        return null;
+      }
+    }
+
     // Look up sportsbook raw odds for this leg. Pass lineInfo.line so the
     // accessor can reject cached values that belong to a different line
     // (e.g. Arsenal -1.25 when the PX RFQ wanted Arsenal -1). Returning null
