@@ -1032,6 +1032,11 @@ const config = {
     calibSgpFloorPercent: (() => { const v = parseFloat(process.env.CALIB_SGP_FLOOR_PERCENT); return Number.isFinite(v) && v >= 0 ? Math.min(100, v) : 50; })(),
     calibMinMult: (() => { const v = parseFloat(process.env.CALIB_MIN_MULT); return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.8; })(),
     calibMaxMult: (() => { const v = parseFloat(process.env.CALIB_MAX_MULT); return Number.isFinite(v) && v >= 1 ? v : 1.5; })(),
+    // Per-segment calibration evidence bar (fair-calibration.qualifiedSegment, 2026-12-04): a segment's
+    // multiplier may go below the book-wide floor only with >= calibSegMinTickets settled tickets AND the gap in both halves.
+    calibSegEnabled: process.env.CALIB_SEG_ENABLED !== 'false',
+    calibSegMinTickets: (() => { const v = parseFloat(process.env.CALIB_SEG_MIN_TICKETS); return Number.isFinite(v) && v >= 50 ? v : 500; })(),
+    calibSegFloorMin: (() => { const v = parseFloat(process.env.CALIB_SEG_FLOOR_MIN); return Number.isFinite(v) && v >= 0.8 ? Math.min(1.5, v) : 1.0; })(),
     creatorTierDays: (() => { const v = parseFloat(process.env.CREATOR_TIER_DAYS); return Number.isFinite(v) && v >= 7 ? v : 365; })(),
     // LEG-DRIFT CORRECTION A/B (2026-10-21, services/leg-drift.js; runtime keys). Percent 0 = dark.
     legDriftCorrectionPercent: (() => { const v = parseFloat(process.env.LEG_DRIFT_CORRECTION_PERCENT); return Number.isFinite(v) && v >= 0 ? Math.min(100, v) : 0; })(),

@@ -4127,12 +4127,22 @@ function priceParlay(legs, opts = {}) {
     }
   }
 
+  // A segment that clears the calibration evidence bar (fair-calibration.qualifiedSegment,
+  // 2026-12-04) prices off its OWN measured multiplier, which is measured against the
+  // raw fair — so it REPLACES the 2-leg / cross-game selection factors rather than
+  // stacking a book-wide markup on a segment that proved it does not need one.
+  let _calibSegQ = null;
+  if (!opts.fairOnly && config.pricing.calibEnabled !== false && config.pricing.calibSegEnabled !== false && pricedLegs.length >= 2) {
+    try { const _fcq = require('./fair-calibration'); _calibSegQ = _fcq.qualifiedSegment(_fcq.segmentPath(pricedLegs)); } catch (_) { _calibSegQ = null; }
+  }
   const _2lf = { arm: null, applied: false, mult: null, preFair: null, preProb: null, skip: null };
   {
     const _pct = config.pricing.twoLegFactorPercent || 0;
     const lo = config.pricing.twoLegFactorMinFair ?? 0.30, hi = config.pricing.twoLegFactorMaxFair ?? 0.50;
     if (_sgpFloor.arm === 'floor' && _pct > 0 && pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi) {
       _2lf.skip = 'sgp_floor';
+    } else if (_calibSegQ && _pct > 0 && pricedLegs.length === 2 && fairParlayProb >= lo && fairParlayProb < hi) {
+      _2lf.skip = 'calib_seg';
     } else if (_pct > 0 && opts.parlayId && !opts.fairOnly && !_obPriced && pricedLegs.length === 2
         && fairParlayProb >= lo && fairParlayProb < hi) {
       let inArm = _pct >= 100;
@@ -4171,7 +4181,7 @@ function priceParlay(legs, opts = {}) {
     const _pct = config.pricing.crossGameFactorPercent || 0;
     const minFair = config.pricing.crossGameFactorMinFair ?? 0.20;
     const excl = config.pricing.crossGameFactorExcludeSports || [];
-    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && _2lf.arm == null && !_obPriced
+    const _inScope = _pct > 0 && opts.parlayId && !opts.fairOnly && _2lf.arm == null && !_obPriced && !_calibSegQ
       && pricedLegs.length >= 2 && !isSGPParlay && fairParlayProb >= minFair
       && pricedLegs.every(l => l.lineInfo && !_isPropLikeLeg(l.lineInfo)
         && !excl.includes(l.lineInfo.sport));
@@ -5398,6 +5408,7 @@ function priceParlay(legs, opts = {}) {
       sgpFloorPreProb: _sgpFloor.preProb,
       sgpFloorMult: _sgpFloor.mult,
       twoLegFactorSkip: _2lf.skip,
+      calibSeg: _calibSegQ ? { key: _calibSegQ.key, floor: Math.round(_calibSegQ.floor * 10000) / 10000, n: _calibSegQ.n } : null,
       decimalOdds: Math.round(decimalOdds * 100) / 100,
       americanOdds,
       // Compute competitor book parlay odds from per-leg book implied probs.

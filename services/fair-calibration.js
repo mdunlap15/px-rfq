@@ -84,8 +84,11 @@ function _hasVoidLeg(o) {
   return legs.some(l => /void|push|cancel/i.test(String(l.settlementStatus || l.settlement_status || '')));
 }
 
-/** Build cells from orders (pure; exported for tests). */
-function buildCells(orders) {
+/** Build cells from orders (pure; exported for tests). opts.splitMs: confirm time
+ *  that divides the window into an EARLIER half (A) and a LATER half (B) — the
+ *  per-segment evidence bar needs the gap in both (a walk-forward check). */
+function buildCells(orders, opts = {}) {
+  const splitMs = Number(opts.splitMs);
   const cells = new Map();
   let n = 0;
   for (const o of orders || []) {
@@ -97,9 +100,12 @@ function buildCells(orders) {
     if (!legs.length) continue;
     const hit = o.status === 'settled_lost' ? 1 : 0;   // settled_lost = the bettor won
     n++;
+    const t = Date.parse(o.confirmedAt || (o.meta && o.meta.confirmedAt) || '');
+    const half = Number.isFinite(splitMs) && Number.isFinite(t) ? (t < splitMs ? 'A' : 'B') : null;
     for (const k of segmentPath(legs, o.confirmedStake)) {
-      const c = cells.get(k) || { h: 0, e: 0, v: 0, n: 0 };
+      const c = cells.get(k) || { h: 0, e: 0, v: 0, n: 0, hA: 0, eA: 0, nA: 0, hB: 0, eB: 0, nB: 0 };
       c.h += hit; c.e += f; c.v += f * (1 - f); c.n++;
+      if (half) { c['h' + half] += hit; c['e' + half] += f; c['n' + half]++; }
       cells.set(k, c);
     }
   }
@@ -111,7 +117,7 @@ function refresh(nowMs = Date.now()) {
     const days = Number(config.pricing.calibDays) || 120;
     const ot = require('./order-tracker');
     const orders = ot.getConfirmedOrdersSince ? ot.getConfirmedOrdersSince(nowMs - days * 864e5) : [];
-    const r = buildCells(orders);
+    const r = buildCells(orders, { splitMs: nowMs - days * 864e5 / 2 });
     _cells = r.cells; _nOrders = r.n;
     _builtAt = new Date(nowMs).toISOString();
     // Re-stamp EV fill / EV live on every fill in the window with the new table.
@@ -156,6 +162,57 @@ function _clamp(m, lo, hi) { return Math.min(hi, Math.max(lo, m)); }
  * not hold out of sample; the bias is book-wide selection.
  */
 function floorMult(path, opts = {}) {
+  const p = config.pricing || {};
+  const book = _bookFloor(path, opts);
+  const q = path && !opts.sgpFloor ? qualifiedSegment(path) : null;
+  return q && q.floor < book ? q.floor : book;
+}
+
+/**
+ * PER-SEGMENT CALIBRATION WITH AN EVIDENCE BAR (2026-12-04). Operator: build it
+ * "with that evidence bar" — a segment's multiplier may sit BELOW the book-wide
+ * floor (1.10 game / 1.04 prop) only when its own record proves it:
+ *   * >= calibSegMinTickets settled tickets (500) in the window, and
+ *   * the gap holds in BOTH halves of the window (earlier and later, split by
+ *     confirm time): each half's hits / sum(fair) is below the book floor and
+ *     each half carries >= a quarter of the ticket bar (walk-forward check —
+ *     the 11/8 walk-forward found one-window segment wins did not hold).
+ * Its floor is then the WORST of: its shrunk multiplier, either half's ratio,
+ * and calibSegFloorMin (1.00 — never price under the raw fair). Levels: kind,
+ * kind|legs, kind|legs|sport. The deepest level with enough data DECIDES: one that
+ * fails the bar vetoes a qualifying parent; a level too thin to judge inherits it. The SAME floor
+ * feeds pricing (forQuote, sizeFloors / hard floor) and EV (forEv), so a
+ * qualifying segment prices lower AND reads its EV off the same number.
+ * calibSegEnabled=false restores the book-wide floor everywhere.
+ */
+function qualifiedSegment(path, cells) {
+  const p = config.pricing || {};
+  if (p.calibSegEnabled === false || !Array.isArray(path)) return null;
+  if (!cells) { _ensure(); cells = _cells; }
+  if (!cells) return null;
+  const minN = Math.max(50, Number(p.calibSegMinTickets) || 500);
+  const minHalf = Math.ceil(minN / 4);
+  const lo = Number.isFinite(Number(p.calibSegFloorMin)) ? Math.max(0.8, Number(p.calibSegFloorMin)) : 1.0;
+  let best = null;
+  for (let i = 1; i < Math.min(path.length, 4); i++) {
+    const key = path[i];
+    const c = cells.get(key);
+    if (!c) break;
+    const book = _bookFloor(path.slice(0, i + 1));
+    // Too thin to judge -> inherit the parent's verdict. Enough data -> this level
+    // decides, so a narrower segment that does NOT show the gap vetoes its parent.
+    if (!(c.n >= minN && c.nA >= minHalf && c.nB >= minHalf && c.eA > 0 && c.eB > 0)) continue;
+    const rA = c.hA / c.eA, rB = c.hB / c.eB;
+    const shrunk = multiplierFor(path.slice(0, i + 1), cells).mult;
+    const floor = Math.max(lo, shrunk, rA, rB);
+    best = rA < book && rB < book && floor < book
+      ? { key, floor, shrunk, ratioA: rA, ratioB: rB, n: c.n, nA: c.nA, nB: c.nB, book }
+      : null;
+  }
+  return best;
+}
+
+function _bookFloor(path, opts = {}) {
   const p = config.pricing || {};
   // SAME-GAME FLOOR A/B (2026-12-01): only when the pricer puts this quote in the floor arm
   // (opts.sgpFloor) — game-line SGPs measured 0.91x raw (game-sgp, 120d n 1,110; |2 0.955,
@@ -254,9 +311,26 @@ function summary() {
   rows.sort((a, b) => b.n - a.n);
   const p = config.pricing || {};
   return { enabled: p.calibEnabled !== false, builtAt: _builtAt, tickets: _nOrders, days: p.calibDays, priorHits: p.calibPriorHits,
-    minMarginPct: p.calibMinMarginPct, floorMult: floorMult(), floorMultProp: floorMult(['all', 'prop-xg']), minMult: p.calibMinMult, maxMult: p.calibMaxMult, segments: rows.slice(0, 80) };
+    minMarginPct: p.calibMinMarginPct, floorMult: floorMult(), floorMultProp: floorMult(['all', 'prop-xg']), minMult: p.calibMinMult, maxMult: p.calibMaxMult,
+    segEvidence: { enabled: p.calibSegEnabled !== false, minTickets: p.calibSegMinTickets, floorMin: p.calibSegFloorMin, qualified: qualifiedSegments() },
+    segments: rows.slice(0, 80) };
+}
+
+/** Every segment (kind / legs / sport levels) that currently clears the evidence bar. */
+function qualifiedSegments() {
+  _ensure();
+  const out = [];
+  if (!_cells) return out;
+  for (const k of _cells.keys()) {
+    const parts = k.split('|');
+    if (k === 'all' || parts.length > 3) continue;
+    const path = ['all', ...parts.map((_, i, a) => a.slice(0, i + 1).join('|'))];
+    const q = qualifiedSegment(path);
+    if (q && q.key === k) out.push(Object.fromEntries(Object.entries(q).map(([a, v]) => [a, typeof v === 'number' ? Math.round(v * 1000) / 1000 : v])));
+  }
+  return out.sort((a, b) => b.n - a.n);
 }
 
 function __setCellsForTest(cells) { _cells = cells; _builtAt = 'test'; }
 
-module.exports = { segmentPath, sportGroup, buildCells, refresh, multiplierFor, forQuote, forEv, sizeFloors, SIZE_BUCKETS, rawFairOf, summary, __setCellsForTest };
+module.exports = { segmentPath, sportGroup, buildCells, refresh, multiplierFor, forQuote, forEv, sizeFloors, SIZE_BUCKETS, qualifiedSegment, qualifiedSegments, rawFairOf, summary, __setCellsForTest };
