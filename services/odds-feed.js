@@ -4838,7 +4838,12 @@ async function _doAltLinesFetch(sport, homeTeam, awayTeam, targetTime, key) {
             const normOutcome = normalizeTeamName(o.name);
             const normHome = normalizeTeamName(homeTeam);
             const normAway = normalizeTeamName(awayTeam);
-            const normDataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            // TOA's home name is a fallback alias for OUR home only when it is not
+            // our AWAY team (neutral site, PX and TOA disagree on home: 2026-12-05
+            // Big Ten title game) - else every away outcome reads as both sides
+            // and is dropped, leaving the PX-orientation alt cache one-sided.
+            const _dataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            const normDataHome = _dataHome && !(_dataHome === normAway || _dataHome.includes(normAway) || normAway.includes(_dataHome)) ? _dataHome : '';
             const homeMatch = normOutcome === normHome || normOutcome === normDataHome
               || normHome.includes(normOutcome) || normOutcome.includes(normHome)
               || (normDataHome && (normDataHome.includes(normOutcome) || normOutcome.includes(normDataHome)));
@@ -4882,7 +4887,12 @@ async function _doAltLinesFetch(sport, homeTeam, awayTeam, targetTime, key) {
             const normOutcome = normalizeTeamName(o.name);
             const normHome = normalizeTeamName(homeTeam);
             const normAway = normalizeTeamName(awayTeam);
-            const normDataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            // TOA's home name is a fallback alias for OUR home only when it is not
+            // our AWAY team (neutral site, PX and TOA disagree on home: 2026-12-05
+            // Big Ten title game) - else every away outcome reads as both sides
+            // and is dropped, leaving the PX-orientation alt cache one-sided.
+            const _dataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            const normDataHome = _dataHome && !(_dataHome === normAway || _dataHome.includes(normAway) || normAway.includes(_dataHome)) ? _dataHome : '';
             const homeMatch = normOutcome === normHome || normOutcome === normDataHome
               || normHome.includes(normOutcome) || normOutcome.includes(normHome)
               || (normDataHome && (normDataHome.includes(normOutcome) || normOutcome.includes(normDataHome)));
@@ -4940,7 +4950,12 @@ async function _doAltLinesFetch(sport, homeTeam, awayTeam, targetTime, key) {
             const normOutcome = normalizeTeamName(o.name);
             const normHome = normalizeTeamName(homeTeam);
             const normAway = normalizeTeamName(awayTeam);
-            const normDataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            // TOA's home name is a fallback alias for OUR home only when it is not
+            // our AWAY team (neutral site, PX and TOA disagree on home: 2026-12-05
+            // Big Ten title game) - else every away outcome reads as both sides
+            // and is dropped, leaving the PX-orientation alt cache one-sided.
+            const _dataHome = data.home_team ? normalizeTeamName(data.home_team) : '';
+            const normDataHome = _dataHome && !(_dataHome === normAway || _dataHome.includes(normAway) || normAway.includes(_dataHome)) ? _dataHome : '';
             const homeMatch = normOutcome === normHome || normOutcome === normDataHome
               || normHome.includes(normOutcome) || normOutcome.includes(normHome)
               || (normDataHome && (normDataHome.includes(normOutcome) || normOutcome.includes(normDataHome)));
