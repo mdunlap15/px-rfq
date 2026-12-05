@@ -162,10 +162,17 @@ function pickMainLine(mainPoints) {
  * a middle, not a two-sided price. De-vigging across mismatched points is the
  * same defect that produced the TB@LAD U7.5 bug on game totals.
  */
-function buildBoard(payload, { minBooks = MIN_BOOKS } = {}) {
+function buildBoard(payload, { minBooks = MIN_BOOKS, reversed = false } = {}) {
   if (!payload || !Array.isArray(payload.bookmakers)) return null;
-  const home = payload.home_team;
-  const away = payload.away_team;
+  // `reversed`: TOA lists the teams the other way round from the CALLER (PX).
+  // The board is cached under the caller's orientation and read with PX's
+  // home/away, so label the sides in the caller's orientation: TOA's away team
+  // is our 'home'. Spread buckets key on that home point and mainLine is from
+  // that home's perspective. (2026-12-05: neutral-site Big Ten title game, PX
+  // home UCLA / TOA home Indiana — left unswapped, "Indiana -6.5" read UCLA
+  // -6.5 = 9.2% and the Indiana ML read UCLA's 16.5%.)
+  const home = reversed ? payload.away_team : payload.home_team;
+  const away = reversed ? payload.home_team : payload.away_team;
 
   // marketType -> line -> sideKey -> [american, ...]
   const acc = {};
@@ -290,6 +297,25 @@ function _key(sport, home, away) {
 
 function isFootball(sport) { return FOOTBALL_SPORTS.has(sport); }
 
+/**
+ * Does the TOA payload list the teams reversed vs the caller's home/away?
+ * Only when TOA's home matches the caller's AWAY and TOA's away matches the
+ * caller's HOME, and TOA's home does not also match the caller's home (one
+ * side containing the other, e.g. "Miami" / "Miami (OH)", stays un-flipped).
+ */
+function _teamMatch(a, b) {
+  const n = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const x = n(a), y = n(b);
+  if (!x || !y) return false;
+  return x === y || (' ' + x + ' ').includes(' ' + y + ' ') || (' ' + y + ' ').includes(' ' + x + ' ');
+}
+function _isReversed(payload, homeTeam, awayTeam) {
+  if (!payload) return false;
+  const th = payload.home_team, ta = payload.away_team;
+  if (_teamMatch(th, homeTeam) && _teamMatch(ta, awayTeam)) return false;
+  return _teamMatch(th, awayTeam) && _teamMatch(ta, homeTeam) && !_teamMatch(th, homeTeam);
+}
+
 async function _pace() {
   const since = Date.now() - _lastFetchAt;
   if (since < FETCH_SPACING_MS) {
@@ -358,7 +384,7 @@ async function ensureNflConsensus(sport, homeTeam, awayTeam, commenceTime, event
         clearTimeout(timer);
       }
 
-      const board = buildBoard(data);
+      const board = buildBoard(data, { reversed: _isReversed(data, homeTeam, awayTeam) });
       _cache[key] = { at: Date.now(), board };
       _lastFetch.at = new Date().toISOString();
       _lastFetch.ok = !!board;
@@ -550,6 +576,7 @@ module.exports = {
   warmFootballBoards,
   isFootball,
   buildBoard,
+  _isReversed,
   __debugState,
   // pure helpers exported for tests
   impliedFromAmerican,
