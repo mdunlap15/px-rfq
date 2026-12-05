@@ -94,6 +94,7 @@ function buildCells(orders, opts = {}) {
   for (const o of orders || []) {
     if (o.status !== 'settled_won' && o.status !== 'settled_lost') continue;
     if (_hasVoidLeg(o)) continue;
+    if (o.meta && o.meta.evVoid) continue;   // fair known wrong (order-tracker voidOrderEv)
     const f = _rawFair(o);
     if (f == null) continue;
     const legs = o.legs || (o.meta && o.meta.legs) || [];

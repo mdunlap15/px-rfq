@@ -263,6 +263,7 @@ function openBookSummary() {
  * snapshot), else 'fill'. Used by /ev-curve.
  */
 function gameTimeEvFor(order, fillEv) {
+  if (order && order.meta && order.meta.evVoid) return { ev: null, source: 'fill', coverage: 0 };
   const gt = order.meta && order.meta.gameTime;
   if (gt && gt.finalizedAt && gt.ev != null && Number.isFinite(gt.ev)) return { ev: gt.ev, source: 'gametime', coverage: gt.coverage };
   const legs = (order.legs || (order.meta && order.meta.legs) || []);

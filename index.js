@@ -2859,6 +2859,18 @@ function startStatusServer() {
     }
   });
 
+  // Strip EV fill / EV live / game-time EV / fill drift / CLV from fills whose
+  // fair is known to be wrong, and keep every writer from re-stamping them
+  // (order-tracker voidOrderEv). P&L is untouched. Body {parlayIds:[...], reason}.
+  app.post('/admin/ev-void', (req, res) => {
+    const body = req.body || {};
+    const ids = Array.isArray(body.parlayIds) ? body.parlayIds.map(x => String(x).trim()).filter(Boolean) : [];
+    const reason = String(body.reason || '').trim();
+    if (!ids.length || ids.length > 100) return res.status(400).json({ ok: false, error: 'parlayIds: 1-100 ids' });
+    if (!reason) return res.status(400).json({ ok: false, error: 'reason required' });
+    res.json({ ok: true, results: ids.map(id => orderTracker.voidOrderEv(id, reason)) });
+  });
+
   app.post('/admin/creators/block', async (req, res) => {
     try {
       const body = req.body || {};

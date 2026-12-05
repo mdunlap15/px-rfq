@@ -1552,6 +1552,30 @@ function recordLegSettlement(orderUuid, legPayload, opts = {}) {
  * Negative (-200): profit = stake * 100 / |odds|
  */
 /**
+ * EV VOID (2026-12-05). A fill whose fair is known to be wrong (the Indiana
+ * spread priced as the other team's, ffd07d4) carries meta.evVoid; every
+ * EV / CLV writer skips it and every EV reader counts it as no EV (P&L still
+ * counts everywhere). voidOrderEv strips the stored numbers and persists.
+ */
+function isEvVoid(o) { return !!(o && o.meta && o.meta.evVoid); }
+
+const EV_VOID_META_KEYS = ['expectedValue', 'expectedValueModel', 'evFair', 'evCalib', 'evLive', 'gameTime', 'fillDrift', 'clvDelta', 'closingImpliedProb'];
+function voidOrderEv(parlayId, reason) {
+  const o = orders[parlayId];
+  if (!o) return { parlayId, ok: false, error: 'not found' };
+  if (!(o.confirmedStake > 0)) return { parlayId, ok: false, error: 'not a fill' };
+  o.meta = o.meta || {};
+  const removed = {};
+  for (const k of EV_VOID_META_KEYS) if (o.meta[k] != null) { removed[k] = k === 'expectedValue' || k === 'clvDelta' || k === 'closingImpliedProb' || k === 'evFair' ? o.meta[k] : true; delete o.meta[k]; }
+  for (const k of ['expectedValue', 'clvDelta', 'closingImpliedProb']) { if (o[k] != null && removed[k] == null) removed[k] = o[k]; o[k] = null; }
+  for (const l of [...(o.legs || []), ...((o.meta.legs !== o.legs && o.meta.legs) || [])]) if (l && l.closingImpliedProb != null) delete l.closingImpliedProb;
+  o.meta.evVoid = { reason: String(reason || '').slice(0, 300), at: new Date().toISOString(), removed };
+  db.saveOrder(o).catch(err => log.warn('EvVoid', `saveOrder failed for ${parlayId}: ${err.message}`));
+  log.info('EvVoid', `${parlayId}: EV/CLV removed (${o.meta.evVoid.reason})`);
+  return { parlayId, ok: true, removed };
+}
+
+/**
  * EV fill off the measured (calibrated) fair — services/fair-calibration.js.
  * meta.evFair = raw pre-factor fair x the segment's shrunk bettor hit ratio
  * (incl. our risk size); meta.expectedValue is recomputed from it, and the
@@ -1561,6 +1585,7 @@ function recordLegSettlement(orderUuid, legPayload, opts = {}) {
 function applyEvCalibration(order, opts = {}) {
   try {
     if (!order || !order.meta || !(order.confirmedStake > 0) || order.confirmedOdds == null) return false;
+    if (isEvVoid(order)) return false;
     const calib = require('./fair-calibration');
     const raw = calib.rawFairOf(order);
     const legs = order.legs || order.meta.legs || [];
@@ -1851,7 +1876,7 @@ function recordSettlement(orderUuid, result, payout, opts = {}) {
         //   > 0: we priced looser than close (bettor got positive CLV; bad for SP)
         //   < 0: we priced tighter than close (SP captured edge)
         const ourOffered = order.meta?.offeredImpliedProb;
-        if (ourOffered != null) {
+        if (ourOffered != null && !isEvVoid(order)) {
           order.clvDelta = Math.round((ourOffered - closingParlayImplied) * 100000) / 100000;
         }
       }
@@ -3718,6 +3743,7 @@ function getEvLiveCandidates(nowMs = Date.now()) {
   const cut = nowMs - 48 * 3600e3;
   for (const order of Object.values(orders)) {
     if (!(order.confirmedStake > 0)) continue;
+    if (isEvVoid(order)) continue;
     if (order.meta && order.meta.gameTime && order.meta.gameTime.finalizedAt) continue;
     if (order.status === 'confirmed') { if (!isOrderStalePhantom(order)) out.push(order); continue; }
     if (order.status && String(order.status).startsWith('settled_')) {
@@ -4160,7 +4186,10 @@ function getEvCurve(days = 30, maxPoints = 1200, opts = {}) {
     // counts. `skipped` keeps its name but now means "EV not stored".
     let ev = Number(o.expectedValue != null ? o.expectedValue : (o.meta && o.meta.expectedValue));
     const risk = Number(o.confirmedStake) || 0;
-    if (!Number.isFinite(ev)) {
+    if (!Number.isFinite(ev) && isEvVoid(o)) {
+      skipped++;
+      ev = 0;
+    } else if (!Number.isFinite(ev)) {
       skipped++;
       const fp0 = Number(o.fairParlayProb);
       const od0 = Number(o.confirmedOdds || o.offeredOdds);
@@ -8776,6 +8805,8 @@ module.exports = {
   getOrderCount,
   getOpenConfirmedOrders,
   getEvLiveCandidates,
+  isEvVoid,
+  voidOrderEv,
   getConfirmedOrdersSince,
   getEvFillLiveCurve,
   getCreatorLegStackCount,
