@@ -9016,11 +9016,26 @@ function _flipMarketOrientation(marketType, market) {
     // Rangers -1.5) — it travels with the team across orientation flips
     // and must NOT be negated. Only `market.line` (canonical, from-home
     // perspective) needs negation since the home team identity changes.
+    // byLine is keyed '<side>|<that side's signed line>' and each entry is
+    // self-contained for its side, so a flip only swaps the side label.
+    // (2026-12-05: left unflipped, the Big Ten title game — PX home UCLA,
+    // TOA home Indiana — priced "Indiana -5.5" off 'away|-5.5' = UCLA -5.5,
+    // 10.4% instead of 71.9%, and three parlays filled at +1133/+1277.)
+    let byLine = market.byLine;
+    if (byLine && typeof byLine === 'object') {
+      byLine = {};
+      for (const [k, v] of Object.entries(market.byLine)) {
+        const nk = k.startsWith('home|') ? 'away|' + k.slice(5)
+          : k.startsWith('away|') ? 'home|' + k.slice(5) : k;
+        byLine[nk] = v;
+      }
+    }
     return flipBooks({
       ...market,
       home: market.away,
       away: market.home,
       line: market.line != null ? -market.line : null,
+      byLine,
     });
   }
   if (marketType === 'team_totals') {
