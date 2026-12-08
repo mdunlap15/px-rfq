@@ -181,7 +181,9 @@ function floorMult(path, opts = {}) {
  * Its floor is then the WORST of: its shrunk multiplier, either half's ratio,
  * and calibSegFloorMin (1.00 â€” never price under the raw fair). Levels: kind,
  * kind|legs, kind|legs|sport. The deepest level with enough data DECIDES: one that
- * fails the bar vetoes a qualifying parent; a level too thin to judge inherits it. The SAME floor
+ * fails the bar vetoes a qualifying parent; a level too thin to judge inherits it ONLY if its own
+ * ratio + calibSegChildZ x SE sits below the book floor (2026-12-08), and a level with no record
+ * at all gets no discount. The SAME floor
  * feeds pricing (forQuote, sizeFloors / hard floor) and EV (forEv), so a
  * qualifying segment prices lower AND reads its EV off the same number.
  * calibSegEnabled=false restores the book-wide floor everywhere.
@@ -194,15 +196,33 @@ function qualifiedSegment(path, cells) {
   const minN = Math.max(50, Number(p.calibSegMinTickets) || 500);
   const minHalf = Math.ceil(minN / 4);
   const lo = Number.isFinite(Number(p.calibSegFloorMin)) ? Math.max(0.8, Number(p.calibSegFloorMin)) : 1.0;
+  const zChild = Number.isFinite(Number(p.calibSegChildZ)) && Number(p.calibSegChildZ) >= 0 ? Number(p.calibSegChildZ) : 1.0;
   let best = null;
   for (let i = 1; i < Math.min(path.length, 4); i++) {
     const key = path[i];
     const c = cells.get(key);
-    if (!c) break;
+    // No record at all at a narrower level (a sport with no settled SGPs) -> no discount.
+    // Until 2026-12-08 this BROKE with the parent's verdict intact, so a brand-new shape
+    // priced at the parent's sub-floor on zero evidence.
+    if (!c || !(c.e > 0)) { best = null; break; }
     const book = _bookFloor(path.slice(0, i + 1));
-    // Too thin to judge -> inherit the parent's verdict. Enough data -> this level
-    // decides, so a narrower segment that does NOT show the gap vetoes its parent.
-    if (!(c.n >= minN && c.nA >= minHalf && c.nB >= minHalf && c.eA > 0 && c.eB > 0)) continue;
+    if (!(c.n >= minN && c.nA >= minHalf && c.nB >= minHalf && c.eA > 0 && c.eB > 0)) {
+      // THIN LEVEL (2026-12-08). It used to inherit the parent's verdict outright: game-sgp|2
+      // qualified at 1.00 on MLB (0.86x) and every NFL (1.05x, 282 tickets) / CFB (1.03x, 206)
+      // 2-leg SGP then priced at raw fair x1.00 + margin, i.e. BELOW its own record — 15 hits
+      // vs 7.6 expected on 34 same-game tickets 12/5-12/8. A thin level now keeps the parent's
+      // discount only when its OWN record rules out the book floor (ratio + zChild*SE < book),
+      // and its floor is never below its own ratio or shrunk multiplier.
+      if (!best) continue;
+      const ratio = c.h / c.e;
+      const se = Math.sqrt(Math.max(c.v, 0)) / c.e;
+      const upper = ratio + zChild * se;
+      if (!(upper < book)) { best = null; continue; }
+      const shrunk = multiplierFor(path.slice(0, i + 1), cells).mult;
+      best = { ...best, key, floor: Math.max(best.floor, ratio, shrunk), inheritedFrom: best.inheritedFrom || best.key,
+        childRatio: ratio, childUpper: upper, childN: c.n };
+      continue;
+    }
     const rA = c.hA / c.eA, rB = c.hB / c.eB;
     const shrunk = multiplierFor(path.slice(0, i + 1), cells).mult;
     const floor = Math.max(lo, shrunk, rA, rB);

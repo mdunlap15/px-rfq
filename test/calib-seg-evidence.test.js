@@ -21,11 +21,11 @@ function tickets(n, ratio, f, legs, at, stake = 100) {
     confirmedStake: stake, confirmedAt: at, legs, meta: {} }));
 }
 const KEYS = ['calibEnabled', 'calibFloorMult', 'calibFloorMultProp', 'calibPriorHits', 'calibMinMult', 'calibMaxMult', 'calibMinMarginPct',
-  'calibSegEnabled', 'calibSegMinTickets', 'calibSegFloorMin'];
+  'calibSegEnabled', 'calibSegMinTickets', 'calibSegFloorMin', 'calibSegChildZ'];
 function withCfg(o, fn) {
   const saved = Object.fromEntries(KEYS.map(k => [k, config.pricing[k]]));
   Object.assign(config.pricing, { calibEnabled: true, calibFloorMult: 1.10, calibFloorMultProp: 1.04, calibPriorHits: 40, calibMinMult: 0.8,
-    calibMaxMult: 1.5, calibMinMarginPct: 3, calibSegEnabled: true, calibSegMinTickets: 500, calibSegFloorMin: 1.0 }, o);
+    calibMaxMult: 1.5, calibMinMarginPct: 3, calibSegEnabled: true, calibSegMinTickets: 500, calibSegFloorMin: 1.0, calibSegChildZ: 1.0 }, o);
   try { return fn(); } finally { Object.assign(config.pricing, saved); }
 }
 const build = (orders) => calib.__setCellsForTest(calib.buildCells(orders, { splitMs: SPLIT }).cells);
@@ -89,11 +89,37 @@ test('a well-sampled narrower segment that fails vetoes its qualifying parent; a
     ...tickets(300, 1.2, 0.25, MLB, T_A), ...tickets(300, 1.2, 0.25, MLB, T_B)]);
   assert.ok(calib.qualifiedSegment(calib.segmentPath(NHL)), 'NHL qualifies');
   assert.strictEqual(calib.qualifiedSegment(calib.segmentPath(MLB)), null, 'MLB with its own failing record is not discounted');
-  // Thin MLB (60 tickets) inherits the parent's verdict.
+  // Thin MLB (60 tickets) whose own record sits well under the floor inherits the parent's verdict.
+  build([...tickets(1500, 0.9, 0.25, NHL, T_A), ...tickets(1500, 0.9, 0.25, NHL, T_B),
+    ...tickets(30, 0.5, 0.25, MLB, T_A), ...tickets(30, 0.5, 0.25, MLB, T_B)]);
+  const q = calib.qualifiedSegment(calib.segmentPath(MLB));
+  assert.ok(q && q.key === 'game-xg|2|mlb' && q.inheritedFrom === 'game-xg|2' && q.floor >= 1.0, 'thin child inherits: ' + JSON.stringify(q));
+  // Thin MLB at 1.2 -> its own record cannot rule out the book floor -> no discount (was: inherited 1.00).
   build([...tickets(1500, 0.9, 0.25, NHL, T_A), ...tickets(1500, 0.9, 0.25, NHL, T_B),
     ...tickets(30, 1.2, 0.25, MLB, T_A), ...tickets(30, 1.2, 0.25, MLB, T_B)]);
-  const q = calib.qualifiedSegment(calib.segmentPath(MLB));
-  assert.ok(q && q.key === 'game-xg|2', 'thin child inherits: ' + JSON.stringify(q));
+  assert.strictEqual(calib.qualifiedSegment(calib.segmentPath(MLB)), null, 'thin child above the floor is not discounted');
+  assert.ok(calib.forQuote(MLB, 0.2).mult >= 1.10);
+}));
+
+test('2026-12-08 live shape: game-sgp|2 qualifies on MLB; thin NFL (1.05x) / CFB (1.03x) SGPs keep the book floor; unseen sport gets none', () => withCfg({}, () => {
+  const sg = (sport) => [{ sport, marketType: 'spread', pxEventId: 'g' }, { sport, marketType: 'total', pxEventId: 'g' }];
+  const NFL = sg('americanfootball_nfl'), CFB = sg('americanfootball_ncaaf'), MLBS = sg('baseball_mlb'), NBA = sg('basketball_nba');
+  // MLB 2-leg SGPs 0.80x in both halves (600) carry the parent; NFL 282 at 1.05x, CFB 206 at 1.03x (live 120d numbers).
+  build([...tickets(300, 0.8, 0.27, MLBS, T_A), ...tickets(300, 0.8, 0.27, MLBS, T_B),
+    ...tickets(141, 1.05, 0.28, NFL, T_A), ...tickets(141, 1.05, 0.28, NFL, T_B),
+    ...tickets(103, 1.03, 0.28, CFB, T_A), ...tickets(103, 1.03, 0.28, CFB, T_B)]);
+  const parent = calib.qualifiedSegment(calib.segmentPath(MLBS));
+  assert.ok(parent && parent.floor < 1.10, 'MLB SGP still discounted: ' + JSON.stringify(parent));
+  for (const [name, L] of [['NFL', NFL], ['CFB', CFB], ['NBA (no record)', NBA]]) {
+    assert.strictEqual(calib.qualifiedSegment(calib.segmentPath(L)), null, name + ' must not inherit the MLB-earned floor');
+    assert.ok(calib.forQuote(L, 0.25).mult >= 1.10, name + ' prices at the book floor or higher');
+    assert.ok(calib.forEv(L, 0.25, 100).mult >= 1.10, name + ' EV on the book floor');
+  }
+  // calibSegChildZ = 0 judges a thin child on its point estimate alone: NFL 1.05 < 1.10 -> inherits, floored at its own ratio.
+  withCfg({ calibSegChildZ: 0 }, () => {
+    const q = calib.qualifiedSegment(calib.segmentPath(NFL));
+    assert.ok(q && q.floor >= q.childRatio && q.childRatio > 1.0, JSON.stringify(q));
+  });
 }));
 
 test('calibSegFloorMin bounds the floor; props compare to the prop floor', () => withCfg({ calibSegFloorMin: 0.9 }, () => {
