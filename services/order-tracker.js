@@ -3170,6 +3170,39 @@ function buildRiskLimitMissedVolume() {
   };
 }
 
+// /market-intel ships declines.unknownSports to every dashboard poll (~10s). Uncapped it held
+// every distinct unknown leg since boot (10,334 keys, 76 MB on 2026-12-08, each with 5 full
+// recent-decline snapshots) and was ~90% of px-rfq's Railway egress. The wire copy keeps the
+// UNKNOWN_SPORTS_WIRE_MAX entries most worth looking at (highest count, then most recent) with
+// at most UNKNOWN_SPORTS_WIRE_DECLINES snapshots each; the in-memory map drops entries not seen
+// for UNKNOWN_SPORTS_TTL_H hours. count / lastSeen are untouched.
+const UNKNOWN_SPORTS_WIRE_MAX = parseInt(process.env.UNKNOWN_SPORTS_WIRE_MAX) || 500;
+const UNKNOWN_SPORTS_WIRE_DECLINES = 2;
+const UNKNOWN_SPORTS_TTL_H = parseFloat(process.env.UNKNOWN_SPORTS_TTL_H) || 24;
+function pruneUnknownSports(now = Date.now()) {
+  const cutoff = now - UNKNOWN_SPORTS_TTL_H * 3600 * 1000;
+  let dropped = 0;
+  for (const [k, v] of Object.entries(declineStats.unknownSports)) {
+    const t = v && typeof v === 'object' && v.lastSeen ? Date.parse(v.lastSeen) : NaN;
+    if (!isNaN(t) && t < cutoff) { delete declineStats.unknownSports[k]; dropped++; }
+  }
+  return dropped;
+}
+function _unknownSportsForWire() {
+  pruneUnknownSports();
+  const cnt = v => (v && typeof v === 'object' ? v.count || 0 : v || 0);
+  const ts = v => (v && typeof v === 'object' && v.lastSeen ? Date.parse(v.lastSeen) || 0 : 0);
+  const entries = Object.entries(declineStats.unknownSports)
+    .sort((a, b) => (cnt(b[1]) - cnt(a[1])) || (ts(b[1]) - ts(a[1])));
+  const out = {};
+  for (const [k, v] of entries.slice(0, UNKNOWN_SPORTS_WIRE_MAX)) {
+    out[k] = (v && typeof v === 'object')
+      ? { count: v.count, lastSeen: v.lastSeen, recentDeclines: (v.recentDeclines || []).slice(0, UNKNOWN_SPORTS_WIRE_DECLINES) }
+      : v;
+  }
+  return out;
+}
+
 function getMarketIntel(limit = 50) {
   // Lazy backfill: scan recent matched parlays for entries missing
   // ourAmericanOdds and trigger async DB lookup for them. Each entry
@@ -3236,7 +3269,9 @@ function getMarketIntel(limit = 50) {
         ? cachedRollup7d.declines.volumeByReason
         : (declineStats.volumeByReason || {}),
       // Session-only fields below — used for live drilldowns, not rollups.
-      unknownSports: { ...declineStats.unknownSports },
+      // Capped (2026-12-08): the full map grew to 10K+ keys / 76 MB and every open dashboard
+      // re-downloaded it every ~10s (~90% of px-rfq's Railway egress). See _unknownSportsForWire.
+      unknownSports: _unknownSportsForWire(),
       unknownLegCategories: declineStats.unknownLegCategories || {},
       unsupportedMarkets: declineStats.unsupportedMarkets || {},
       nearMissCount: declineStats.nearMisses.length,
@@ -8884,6 +8919,8 @@ module.exports = {
   releaseQuoteReservations,
   recordMatchedParlay,
   getMatchedParlays: () => matchedParlays,
+  _unknownSportsForWire,
+  pruneUnknownSports,
   recordDecline,
   recordUnsupportedMarket,
   importPxBookedOrder,

@@ -1525,10 +1525,19 @@
       // Open/Settled tables' visible depth with headroom.
       const needFullHistory = (typeof activeSection !== 'undefined')
         && (activeSection === 'analytics' || activeSection === 'lost');
+      // /market-intel is rendered only on the Market Intel + Analytics tabs. Polled on
+      // every tab every ~10s it was the bulk of px-rfq's Railway egress (2026-12-08:
+      // ~74 MB per response, a dashboard left open overnight). Other tabs reuse the
+      // cached copy and refresh it at most every 5 min; switchSection refetches on entry.
+      const needIntel = (typeof activeSection !== 'undefined')
+        && (activeSection === 'intel' || activeSection === 'analytics');
+      const intelStale = !window._lastIntel || (Date.now() - (window._lastIntelAt || 0)) > 300000;
       const [status, orders, intel] = await Promise.all([
         fetchJSON('/status'),
         fetchJSON(needFullHistory ? '/orders' : '/orders?settled=400'),
-        fetchJSON('/market-intel'),
+        (needIntel || intelStale)
+          ? fetchJSON('/market-intel').then(d => { window._lastIntelAt = Date.now(); return d; })
+          : Promise.resolve(window._lastIntel),
       ]);
       // Flag capped payloads so switchSection can force a full re-fetch when a
       // chart tab opens — otherwise Analytics would silently chart 400 rows of
@@ -16179,7 +16188,10 @@
     // capped payload (?settled=400) on every other tab. Entering a chart tab
     // with only capped data in hand would silently chart 400 rows as if they
     // were all of history — force an immediate full re-fetch instead.
-    if ((section === 'analytics' || section === 'lost') && window._lastOrdersCapped) {
+    // Same for market intel, which other tabs refresh only every 5 min.
+    const intelOld = (section === 'intel' || section === 'analytics')
+      && (Date.now() - (window._lastIntelAt || 0)) > 15000;
+    if (((section === 'analytics' || section === 'lost') && window._lastOrdersCapped) || intelOld) {
       try { refreshDashboard(); } catch (_) { /* next poll covers it */ }
     }
     document.querySelectorAll('.section').forEach(el => el.style.display = 'none');
@@ -18653,10 +18665,18 @@
 
     autoRefreshTimer = setInterval(() => {
       autoRefreshCountdown = 10;
+      // A hidden tab (another tab in front, minimised window) polls once a minute
+      // instead of every 10s; it catches up the moment it is shown again
+      // (visibilitychange below). Railway egress, 2026-12-08.
+      if (document.hidden && (Date.now() - (window._lastHiddenPollAt || 0)) < 60000) return;
+      if (document.hidden) window._lastHiddenPollAt = Date.now();
       refreshDashboard();
     }, 10000);
   }
   startAutoRefresh();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { try { refreshDashboard(); } catch (_) { /* next tick */ } }
+  });
 
   // -----------------------------------------------------------------
   // flatpickr wiring — replaces native browser date/datetime pickers

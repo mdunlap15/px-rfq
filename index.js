@@ -897,9 +897,14 @@ async function startup() {
 // EXPRESS STATUS SERVER
 // ---------------------------------------------------------------------------
 
+const _httpGzip = require('./services/json-gzip').jsonGzip();
+
 function startStatusServer() {
   const app = express();
   app.use(express.json());
+  // Gzip JSON responses (2026-12-08): uncompressed dashboard/poller JSON was ~all of the
+  // 773 GB/wk Railway egress. See services/json-gzip.js; stats on /health -> httpGzip.
+  app.use(_httpGzip);
 
   // ---------------------------------------------------------------------
   // HTTP Basic Auth — gates the entire app behind a username/password.
@@ -1154,6 +1159,7 @@ function startStatusServer() {
       staleSports: oddsFeed.getStaleSports(),
       toaFrequency: oddsFeed.getToaFreqState(),
       oddsRefresh: oddsFeed.getRefreshStats(),
+      httpGzip: _httpGzip.stats,
     });
   });
 
