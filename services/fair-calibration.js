@@ -209,7 +209,7 @@ function qualifiedSegment(path, cells) {
     if (!(c.n >= minN && c.nA >= minHalf && c.nB >= minHalf && c.eA > 0 && c.eB > 0)) {
       // THIN LEVEL (2026-12-08). It used to inherit the parent's verdict outright: game-sgp|2
       // qualified at 1.00 on MLB (0.86x) and every NFL (1.05x, 282 tickets) / CFB (1.03x, 206)
-      // 2-leg SGP then priced at raw fair x1.00 + margin, i.e. BELOW its own record — 15 hits
+      // 2-leg SGP then priced at raw fair x1.00 + margin, i.e. BELOW its own record â€” 15 hits
       // vs 7.6 expected on 34 same-game tickets 12/5-12/8. A thin level now keeps the parent's
       // discount only when its OWN record rules out the book floor (ratio + zChild*SE < book),
       // and its floor is never below its own ratio or shrunk multiplier.
