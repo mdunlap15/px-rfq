@@ -35,6 +35,10 @@ test('a hit is served only inside the TTL, and the cache stays bounded', () => {
 
 test('the cached body is exactly what is sent on a miss', () => {
   assert.ok(/const body = JSON\.stringify\(_payload\);/.test(HANDLER));
-  assert.ok(/_ordersCache\.set\(_key, \{ at: Date\.now\(\), body \}\);/.test(HANDLER));
-  assert.ok(/res\.type\('application\/json'\)\.send\(body\);/.test(HANDLER));
+  // 2026-12-08: sent through _sendJsonString (gzip), with the cache entry carrying the
+  // gzipped copy so a hit is not recompressed.
+  assert.ok(/const _entry = \{ at: Date\.now\(\), body \};/.test(HANDLER));
+  assert.ok(/_ordersCache\.set\(_key, _entry\);/.test(HANDLER));
+  assert.ok(/_sendJsonString\(req, res, body, _entry\);/.test(HANDLER));
+  assert.ok(/return _sendJsonString\(req, res, _hit\.body, _hit\);/.test(HANDLER));
 });

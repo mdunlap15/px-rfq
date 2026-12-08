@@ -113,3 +113,27 @@ test('/market-intel unknownSports: capped, highest count first, 2 snapshots each
   assert.ok(dropped >= 700, `dropped ${dropped}`);
   assert.strictEqual(Object.keys(ot.getMarketIntel(50).declines.unknownSports).length, 0);
 });
+
+test('sendJsonString (the /orders path): gzips a cached string once and reuses it', async () => {
+  const { sendJsonString } = require('../services/json-gzip');
+  const body = JSON.stringify(BIG);
+  const entry = { at: Date.now(), body };
+  const app = express();
+  app.get('/orders', (q, r) => sendJsonString(q, r, entry.body, entry));
+  const s = await serve(app);
+  try {
+    const port = s.address().port;
+    const a = await get(port, '/orders', { 'accept-encoding': 'gzip' });
+    assert.strictEqual(a.headers['content-encoding'], 'gzip');
+    assert.match(a.headers['content-type'], /application\/json/);
+    assert.deepStrictEqual(JSON.parse(zlib.gunzipSync(a.body).toString()), BIG);
+    assert.ok(Buffer.isBuffer(entry.gz), 'compressed copy cached on the entry');
+    const cached = entry.gz;
+    const b = await get(port, '/orders', { 'accept-encoding': 'gzip' });
+    assert.strictEqual(entry.gz, cached, 'not recompressed');
+    assert.ok(b.body.equals(cached));
+    const c = await get(port, '/orders');
+    assert.strictEqual(c.headers['content-encoding'], undefined);
+    assert.strictEqual(c.body.toString(), body);
+  } finally { s.close(); }
+});

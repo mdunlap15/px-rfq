@@ -898,6 +898,7 @@ async function startup() {
 // ---------------------------------------------------------------------------
 
 const _httpGzip = require('./services/json-gzip').jsonGzip();
+const _sendJsonString = require('./services/json-gzip').sendJsonString;
 
 function startStatusServer() {
   const app = express();
@@ -4736,7 +4737,7 @@ function startStatusServer() {
     const _hit = _ttl > 0 ? _ordersCache.get(_key) : null;
     if (_hit && Date.now() - _hit.at < _ttl) {
       res.set('X-Orders-Cache', 'hit');
-      return res.type('application/json').send(_hit.body);
+      return _sendJsonString(req, res, _hit.body, _hit);
     }
     // Stamp each order with isStalePhantom computed server-side so the
     // client has a single truth-flag for "is this a real open position?"
@@ -4788,14 +4789,17 @@ function startStatusServer() {
       }).map(stamp),
     };
     const body = JSON.stringify(_payload);
+    const _entry = { at: Date.now(), body };
     if (_ttl > 0) {
       _ordersCache.delete(_key); // re-insert so Map order = least recently built first
-      _ordersCache.set(_key, { at: Date.now(), body });
+      _ordersCache.set(_key, _entry);
       // A handful of clients use a handful of variants; drop the oldest past 8.
       if (_ordersCache.size > 8) _ordersCache.delete(_ordersCache.keys().next().value);
     }
     res.set('X-Orders-Cache', 'miss');
-    res.type('application/json').send(body);
+    // gzip (2026-12-08): /orders sends a cached STRING, so the res.json gzip layer never
+    // saw it -- 124 MB per full-history dashboard poll, 22 MB per tracker poll.
+    _sendJsonString(req, res, body, _entry);
   });
 
   // --- Straight (single-leg) wager passthroughs (READ-ONLY) ----------------

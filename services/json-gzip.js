@@ -66,4 +66,27 @@ function jsonGzip(opts = {}) {
   return mw;
 }
 
-module.exports = { jsonGzip, acceptsGzip, MIN_BYTES };
+// For handlers that build (and cache) a JSON STRING and send it with res.send — /orders
+// does, so the res.json wrapper above never saw it (124 MB per full-history poll after the
+// first deploy). `entry` is an optional cache object; its gzipped copy is kept on
+// entry.gz so a cached body is compressed once, not per request.
+function sendJsonString(req, res, str, entry, opts = {}) {
+  res.type('application/json');
+  if (process.env.JSON_GZIP === '0' || !acceptsGzip(req) || Buffer.byteLength(str) < (opts.minBytes || MIN_BYTES)) {
+    return res.send(str);
+  }
+  const finish = (gz) => {
+    if (res.headersSent || res.writableEnded) return;
+    res.setHeader('Content-Encoding', 'gzip');
+    res.vary('Accept-Encoding');
+    res.send(gz);
+  };
+  if (entry && entry.gz) return finish(entry.gz);
+  zlib.gzip(Buffer.from(str), { level: 6 }, (err, gz) => {
+    if (err) { if (!res.headersSent) res.send(str); return; }
+    if (entry) entry.gz = gz;
+    finish(gz);
+  });
+}
+
+module.exports = { jsonGzip, acceptsGzip, sendJsonString, MIN_BYTES };
