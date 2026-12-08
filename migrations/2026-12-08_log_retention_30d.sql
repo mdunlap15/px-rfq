@@ -120,6 +120,18 @@ notify pgrst, 'reload schema';
 select max(declined_at) from public.declines;   -- within the last minute
 select max(seen_at)     from public.sgp_audit;  -- within the last few minutes
 
+-- LIKE copies id's DEFAULT nextval(<old sequence>), and that sequence is OWNED BY the old
+-- table (setval in PART 2 returned NULL on 2026-12-08 for this reason): move ownership first,
+-- or DROP fails on the dependency.
+do $$
+declare s text := pg_get_serial_sequence('public.declines_old', 'id');
+begin
+  if s is not null then
+    execute format('alter sequence %s owned by public.declines.id', s);
+  end if;
+end $$;
+select pg_get_serial_sequence('public.declines', 'id') as declines_id_seq;  -- must not be NULL
+
 drop table public.declines_old;
 drop table public.sgp_audit_old;
 drop function public.retention_copy_chunk();
