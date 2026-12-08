@@ -197,6 +197,7 @@ function qualifiedSegment(path, cells) {
   const minHalf = Math.ceil(minN / 4);
   const lo = Number.isFinite(Number(p.calibSegFloorMin)) ? Math.max(0.8, Number(p.calibSegFloorMin)) : 1.0;
   const zChild = Number.isFinite(Number(p.calibSegChildZ)) && Number(p.calibSegChildZ) >= 0 ? Number(p.calibSegChildZ) : 1.0;
+  const minChildE = Number.isFinite(Number(p.calibSegChildMinExpected)) && Number(p.calibSegChildMinExpected) >= 0 ? Number(p.calibSegChildMinExpected) : 15;
   let best = null;
   for (let i = 1; i < Math.min(path.length, 4); i++) {
     const key = path[i];
@@ -214,6 +215,9 @@ function qualifiedSegment(path, cells) {
       // discount only when its OWN record rules out the book floor (ratio + zChild*SE < book),
       // and its floor is never below its own ratio or shrunk multiplier.
       if (!best) continue;
+      // Too few expected hits for an error bar to mean anything (8 college-basketball SGPs,
+      // ~2 expected hits, read upper 1.07) -> no discount.
+      if (!(c.e >= minChildE)) { best = null; continue; }
       const ratio = c.h / c.e;
       const se = Math.sqrt(Math.max(c.v, 0)) / c.e;
       const upper = ratio + zChild * se;

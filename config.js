@@ -1041,6 +1041,8 @@ const config = {
     altSpreadCheckMaxGapPp: Number.isFinite(parseFloat(process.env.ALT_SPREAD_CHECK_MAX_GAP_PP)) ? parseFloat(process.env.ALT_SPREAD_CHECK_MAX_GAP_PP) : 0.10,
     calibSegMinTickets: (() => { const v = parseFloat(process.env.CALIB_SEG_MIN_TICKETS); return Number.isFinite(v) && v >= 50 ? v : 500; })(),
     // A thin child keeps a qualifying parent's sub-floor only if ratio + this x SE < book floor (2026-12-08).
+    // ...and only with at least this many expected hits of its own (2026-12-08).
+    calibSegChildMinExpected: (() => { const v = parseFloat(process.env.CALIB_SEG_CHILD_MIN_EXPECTED); return Number.isFinite(v) && v >= 0 ? v : 15; })(),
     calibSegChildZ: (() => { const v = parseFloat(process.env.CALIB_SEG_CHILD_Z); return Number.isFinite(v) && v >= 0 ? Math.min(4, v) : 1.0; })(),
     calibSegFloorMin: (() => { const v = parseFloat(process.env.CALIB_SEG_FLOOR_MIN); return Number.isFinite(v) && v >= 0.8 ? Math.min(1.5, v) : 1.0; })(),
     creatorTierDays: (() => { const v = parseFloat(process.env.CREATOR_TIER_DAYS); return Number.isFinite(v) && v >= 7 ? v : 365; })(),

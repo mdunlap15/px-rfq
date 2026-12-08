@@ -21,11 +21,11 @@ function tickets(n, ratio, f, legs, at, stake = 100) {
     confirmedStake: stake, confirmedAt: at, legs, meta: {} }));
 }
 const KEYS = ['calibEnabled', 'calibFloorMult', 'calibFloorMultProp', 'calibPriorHits', 'calibMinMult', 'calibMaxMult', 'calibMinMarginPct',
-  'calibSegEnabled', 'calibSegMinTickets', 'calibSegFloorMin', 'calibSegChildZ'];
+  'calibSegEnabled', 'calibSegMinTickets', 'calibSegFloorMin', 'calibSegChildZ', 'calibSegChildMinExpected'];
 function withCfg(o, fn) {
   const saved = Object.fromEntries(KEYS.map(k => [k, config.pricing[k]]));
   Object.assign(config.pricing, { calibEnabled: true, calibFloorMult: 1.10, calibFloorMultProp: 1.04, calibPriorHits: 40, calibMinMult: 0.8,
-    calibMaxMult: 1.5, calibMinMarginPct: 3, calibSegEnabled: true, calibSegMinTickets: 500, calibSegFloorMin: 1.0, calibSegChildZ: 1.0 }, o);
+    calibMaxMult: 1.5, calibMinMarginPct: 3, calibSegEnabled: true, calibSegMinTickets: 500, calibSegFloorMin: 1.0, calibSegChildZ: 1.0, calibSegChildMinExpected: 15 }, o);
   try { return fn(); } finally { Object.assign(config.pricing, saved); }
 }
 const build = (orders) => calib.__setCellsForTest(calib.buildCells(orders, { splitMs: SPLIT }).cells);
@@ -115,6 +115,14 @@ test('2026-12-08 live shape: game-sgp|2 qualifies on MLB; thin NFL (1.05x) / CFB
     assert.ok(calib.forQuote(L, 0.25).mult >= 1.10, name + ' prices at the book floor or higher');
     assert.ok(calib.forEv(L, 0.25, 100).mult >= 1.10, name + ' EV on the book floor');
   }
+  // A tiny child far under the floor (8 tickets, ~2 expected hits) still gets no discount.
+  const NCAAB = sg('basketball_ncaab');
+  build([...tickets(300, 0.8, 0.27, MLBS, T_A), ...tickets(300, 0.8, 0.27, MLBS, T_B),
+    ...tickets(4, 0.0, 0.27, NCAAB, T_A), ...tickets(4, 0.0, 0.27, NCAAB, T_B)]);
+  assert.strictEqual(calib.qualifiedSegment(calib.segmentPath(NCAAB)), null, 'too few expected hits to inherit');
+  withCfg({ calibSegChildMinExpected: 0 }, () => assert.ok(calib.qualifiedSegment(calib.segmentPath(NCAAB)), 'bar off -> inherits'));
+  build([...tickets(300, 0.8, 0.27, MLBS, T_A), ...tickets(300, 0.8, 0.27, MLBS, T_B),
+    ...tickets(141, 1.05, 0.28, NFL, T_A), ...tickets(141, 1.05, 0.28, NFL, T_B)]);
   // calibSegChildZ = 0 judges a thin child on its point estimate alone: NFL 1.05 < 1.10 -> inherits, floored at its own ratio.
   withCfg({ calibSegChildZ: 0 }, () => {
     const q = calib.qualifiedSegment(calib.segmentPath(NFL));
