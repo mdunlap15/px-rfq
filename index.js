@@ -12863,7 +12863,46 @@ try {
   log.error('Startup', `placement front not started: ${err.message}`);
 }
 
-startup().catch(err => {
-  log.error('Startup', `Fatal startup error: ${err.message}`);
-  log.error('Startup', err.stack);
-});
+// PLACEMENT_ONLY=1 (Mike 2026-12-09, cost cut): run ONLY order placement for the Order Book. The parlay
+// quoter (odds polling, DraftKings/BetOnline scraping, PX parlay websocket, settlement / DB / P&L jobs, the
+// dashboard) is not started at all. The placement front keeps serving /admin/offers/place and /cancel; this
+// process answers /health and, only if the front is off or has fallen back, serves placement itself.
+// Unset -> exactly as before.
+function startPlacementOnly() {
+  const express = require('express');
+  const { createManualOffers, makeAdminAuth } = require('./services/manual-offers');
+  const startedAt = Date.now();
+  const app = express();
+  const json = express.json();
+  const manual = createManualOffers({ log });
+  const auth = makeAdminAuth(process.env, log);
+  app.post('/admin/offers/place', json, auth.middleware, (req, res) => manual.place(req, res));
+  app.post('/admin/offers/cancel', json, auth.middleware, (req, res) => manual.cancel(req, res));
+  app.get('/health', (req, res) => {
+    res.json({ status: 'ok', mode: 'placement_only', uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      front: _placeFront ? (_placeFront.active() ? 'front' : 'fallback') : 'off' });
+  });
+  app.use((req, res) => res.status(503).json({ error: 'placement_only',
+    message: 'px-rfq runs order placement only (PLACEMENT_ONLY=1); parlay quoting and its dashboard are off' }));
+  _statusApp = app;
+  if (_placeFront && _placeFront.active()) {
+    const mainPort = _placeFront.mainPort;
+    app.listen(mainPort, '127.0.0.1', () => {
+      log.info('Startup', `PLACEMENT_ONLY: health app on 127.0.0.1:${mainPort} behind the placement front; parlay quoter NOT started`);
+    }).on('error', (err) => log.error('Startup', `PLACEMENT_ONLY health app failed: ${err.message}`));
+    return;
+  }
+  app.listen(config.server.port, () => {
+    _publicListening = true;
+    log.info('Startup', `PLACEMENT_ONLY: placement + health on port ${config.server.port} (no front); parlay quoter NOT started`);
+  }).on('error', (err) => log.error('Startup', `PLACEMENT_ONLY listen failed: ${err.message}`));
+}
+
+if (String(process.env.PLACEMENT_ONLY || '') === '1') {
+  startPlacementOnly();
+} else {
+  startup().catch(err => {
+    log.error('Startup', `Fatal startup error: ${err.message}`);
+    log.error('Startup', err.stack);
+  });
+}
